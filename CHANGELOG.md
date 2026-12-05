@@ -5,6 +5,10 @@
 - `describe()` keeps the bounds of a stepped year range: `2025-2030/2` is described as
   `in year 2025, 2027, and 2029`, and a longer one as `in every 4 years from 2020 through 2100`. It was
   `in year every 2`, as for `*/2`.
+- `max_runs` raises `CronError` when it is negative, a bool or not a whole number. `-1` gave a job that
+  never ran, and `1.5` and `True` were read as `1`. `0`, a whole float such as `2.0` and `float("inf")`
+  are still accepted.
+- `stop_at` raises `CronError` when it is not after `start_at`. Such a job never ran.
 
 ## 1.2.0
 

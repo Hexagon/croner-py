@@ -62,12 +62,12 @@ class Cron:
     :param daemon: Run the scheduler and the function in daemon threads, so they do
         not keep the process alive.
     :param unref: Alias of ``daemon``.
-    :param max_runs: Maximum number of runs.
+    :param max_runs: Maximum number of runs, a whole number >= 0. ``None`` for unlimited.
     :param interval: Minimum time between runs, in seconds or as a ``timedelta``.
     :param protect: Skip a run while the previous one is still running.
         ``True``, or a callable ``protect(job)`` called for each skipped run.
     :param start_at: Earliest run (inclusive). Naive datetimes and strings are read in the job's time zone.
-    :param stop_at: Stop before this time (exclusive).
+    :param stop_at: Stop before this time (exclusive). Must be after ``start_at``.
     :param timezone: IANA time zone name (``"Europe/Stockholm"``) or a ``tzinfo``.
     :param utc_offset: Fixed UTC offset, in minutes or as a ``timedelta``. Cannot be
         combined with ``timezone``.
@@ -155,10 +155,12 @@ class Cron:
                 raise CronError("utc_offset must be within -870 and 870 minutes (14.5 hours)")
             if timezone is not None:
                 raise CronError("utc_offset and timezone can not be combined")
-        if max_runs is not None and max_runs != float("inf"):
-            max_runs = int(max_runs)
-        elif max_runs == float("inf"):
+        if max_runs is not None and max_runs == float("inf") and not isinstance(max_runs, bool):
             max_runs = None
+        elif max_runs is not None:
+            max_runs = _whole(max_runs, 1, "max_runs must be None or a whole number")
+            if max_runs < 0:
+                raise CronError("max_runs can not be negative")
         for flag, value in (("daemon", daemon), ("unref", unref)):
             if value is not None and not isinstance(value, bool):
                 raise CronError(f"{flag} must be True or False")
@@ -186,12 +188,15 @@ class Cron:
         self._start_at_rounding = timedelta(0)
         self.start_at: Optional[datetime] = None
         self.stop_at: Optional[datetime] = None
-        if start_at:
-            exact = self._to_instant(start_at)
-            self.start_at = self._to_whole_second(exact)
-            self._start_at_rounding = self.start_at - exact
-        if stop_at:
-            self.stop_at = self._to_whole_second(self._to_instant(stop_at))
+        exact_start = self._to_instant(start_at) if start_at else None
+        exact_stop = self._to_instant(stop_at) if stop_at else None
+        if exact_start is not None and exact_stop is not None and exact_stop <= exact_start:
+            raise CronError("stop_at must be after start_at")
+        if exact_start is not None:
+            self.start_at = self._to_whole_second(exact_start)
+            self._start_at_rounding = self.start_at - exact_start
+        if exact_stop is not None:
+            self.stop_at = self._to_whole_second(exact_stop)
 
         # ---- state
         self._lock = threading.RLock()

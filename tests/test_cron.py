@@ -393,3 +393,40 @@ def test_pause_resume_stop():
         assert not job.resume()
     finally:
         job.stop()
+
+
+@pytest.mark.parametrize("max_runs", [-1, 1.5, True, False, "x"])
+def test_invalid_max_runs(max_runs):
+    with pytest.raises(CronError, match="max_runs"):
+        Cron("* * * * *", max_runs=max_runs)
+
+
+@pytest.mark.parametrize("max_runs,expected", [(None, None), (float("inf"), None), (0, 0), (3, 3), (2.0, 2)])
+def test_valid_max_runs(max_runs, expected):
+    assert Cron("* * * * *", max_runs=max_runs).runs_left() == expected
+
+
+def test_max_runs_zero_never_runs():
+    assert Cron("* * * * *", max_runs=0).next_run() is None
+
+
+@pytest.mark.parametrize(
+    "start_at,stop_at",
+    [
+        ("2025-02-01", "2025-01-01"),
+        ("2025-01-01", "2025-01-01"),
+        ("2025-01-01T00:00:00.5Z", "2025-01-01T00:00:00.5Z"),
+    ],
+)
+def test_stop_at_must_be_after_start_at(start_at, stop_at):
+    with pytest.raises(CronError, match="stop_at must be after start_at"):
+        Cron("0 12 * * *", start_at=start_at, stop_at=stop_at)
+
+
+def test_stop_at_after_start_at_is_compared_as_instants():
+    # 01:00 in Stockholm is 00:00 UTC, so stop_at is after start_at
+    start = "2025-01-01T00:30:00+00:00"
+    job = Cron("* * * * *", timezone="Europe/Stockholm", start_at=start, stop_at="2025-01-01T01:45")
+    assert job.next_run("2025-01-01T00:00:00Z") == datetime(2025, 1, 1, 0, 30, tzinfo=UTC)
+    with pytest.raises(CronError):
+        Cron("* * * * *", timezone="Europe/Stockholm", start_at=start, stop_at="2025-01-01T01:15")
