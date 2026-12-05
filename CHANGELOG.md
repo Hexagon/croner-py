@@ -9,6 +9,9 @@
   never ran, and `1.5` and `True` were read as `1`. `0`, a whole float such as `2.0` and `float("inf")`
   are still accepted.
 - `stop_at` raises `CronError` when it is not after `start_at`. Such a job never ran.
+- README: DST edge cases. `match()` tests the pattern, not whether the job runs; naive times in a gap
+  or repeated hour follow `fold`; and a daily pattern with `interval=86400` skips the run after spring
+  forward.
 
 ## 1.2.0
 
