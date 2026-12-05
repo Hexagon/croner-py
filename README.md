@@ -156,12 +156,12 @@ and compare correctly as instants.
 | Key                  | Default | Type                | Remarks |
 |----------------------|---------|---------------------|---------|
 | name                 | None    | str                 | Keep a reference to the job in `croner.scheduled_jobs`. The reference is removed on `stop()`. |
-| max_runs             | None    | int                 | Maximum number of runs, None for unlimited. |
+| max_runs             | None    | int                 | Maximum number of runs, a whole number >= 0. None for unlimited. |
 | catch                | False   | bool \| callable    | Catch errors raised by the function. `True` silently ignores them, a callable is called as `catch(error, job)`. |
 | timezone             | None    | str \| tzinfo       | Time zone in Europe/Stockholm format, or a `tzinfo` (`zoneinfo`, `dateutil`, or `pytz`, which is read through `zoneinfo`). |
 | utc_offset           | None    | int \| timedelta    | Schedule with a fixed UTC offset, in minutes or as a `timedelta`. This does not take DST into account, you probably want `timezone`. |
 | start_at             | None    | datetime \| str     | Earliest run. Inclusive, a run exactly at `start_at` is included (except when `interval` is set). |
-| stop_at              | None    | datetime \| str     | Stop before this date. Exclusive, a run exactly at `stop_at` is not included. |
+| stop_at              | None    | datetime \| str     | Stop before this date. Exclusive, a run exactly at `stop_at` is not included. Must be after `start_at`. |
 | interval             | 0       | int \| timedelta    | Minimum time between runs, in seconds or as a `timedelta`. Counted in elapsed time, so a DST change in between neither shortens nor stretches it. |
 | paused               | False   | bool                | Start paused. |
 | context              | None    | Any                 | Passed as the second argument to the function. |
