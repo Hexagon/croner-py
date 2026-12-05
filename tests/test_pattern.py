@@ -301,6 +301,18 @@ def test_match():
         ("0 0 * 6-12/2 *", "At 00:00, in June, August, October, and December."),
         ("0 0 * */3 *", "At 00:00, in every 3 months."),
         ("0 0 * 1-12/3 *", "At 00:00, in every 3 months."),
+        ("0 0 0 1 1 * */2", "At 00:00, on day 1, in January, in year every 2."),
+        ("0 0 0 1 1 * 2-9999/2", "At 00:00, on day 1, in January, in year every 2."),
+        # A stepped year range keeps its bounds
+        ("0 0 0 1 1 * 2025-2030/2", "At 00:00, on day 1, in January, in year 2025, 2027, and 2029."),
+        (
+            "0 0 0 1 1 * 2020-2100/4",
+            "At 00:00, on day 1, in January, in every 4 years from 2020 through 2100.",
+        ),
+        (
+            "0 0 0 1 1 * 2025-2035/2,2040",
+            "At 00:00, on day 1, in January, in year 2025, 2027, 2029, 2031, 2033, 2035, and 2040.",
+        ),
     ],
 )
 def test_describe(pattern, expected):
