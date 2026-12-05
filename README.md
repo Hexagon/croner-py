@@ -224,6 +224,20 @@ Patterns are based on [Vixie cron](https://en.wikipedia.org/wiki/Cron#CRON_expre
         `FixedTimeRule::All` in croner-rust (croner for JavaScript has no such value).
     *   `next_run()`, `next_runs()`, `previous_runs()` and `enumerate()` move in real time. They never
         return a time they have passed, and cover the first pass through a repeated hour before the second.
+    *   `match()` tests a time against the pattern only, not against these rules. In Europe/Stockholm,
+        `30 2 * * *` runs at 03:00 on the day clocks spring forward, but `match()` is False then, and
+        `match()` is True for the second 02:30 when clocks fall back, which doesn't run. To check whether
+        the job runs at an aware datetime `t`, step back in UTC, not on the wall clock:
+        `job.next_run(t.astimezone(timezone.utc) - timedelta(seconds=1)) == t`.
+    *   A naive datetime, or a string without an offset, inside a gap or a repeated hour is read as
+        Python does, by its `fold` (PEP 495). With `fold=0`, `02:40` in the spring-forward gap in
+        Europe/Stockholm is `02:40+01:00`, which is `03:40+02:00`, so
+        `Cron("*/30 * * * *", timezone="Europe/Stockholm").next_runs(2, "2025-03-30T02:40")` starts at
+        04:00 and skips 03:00 and 03:30. This applies to `start_at`, `stop_at` and `match()` too. Pass an
+        aware datetime to avoid the ambiguity.
+    *   `interval` is elapsed time, so the day clocks spring forward has only 23 hours. A daily pattern
+        with `interval=86400` skips the run after it. Use an interval slightly shorter than the period,
+        such as `timedelta(hours=23)`, when it is meant to guard against runs too close together.
 
 By default, day-of-month and day-of-week are combined with OR: `0 20 1 * MON` runs on the 1st of the month
 and on Mondays. Use the `+` modifier or `dom_and_dow=True` for AND.

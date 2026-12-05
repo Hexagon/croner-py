@@ -322,3 +322,38 @@ def test_fixed_time_in_gap_ending_at_midnight():
     ]
     job = Cron("30 23 30 * *", timezone="America/Nuuk")
     assert iso(job.next_runs(1, "2024-03-29T12:00:00Z")) == ["2024-05-01T00:30:00Z"]
+
+
+# The edge cases documented in the README under DST
+STOCKHOLM = ZoneInfo("Europe/Stockholm")
+
+
+def _runs_at(job: Cron, t: datetime) -> bool:
+    return job.next_run(t.astimezone(timezone.utc) - timedelta(seconds=1)) == t
+
+
+def test_readme_match_tests_the_pattern_not_the_dst_rules():
+    job = Cron("30 2 * * *", timezone="Europe/Stockholm")
+    end_of_gap = datetime(2025, 3, 30, 3, 0, tzinfo=STOCKHOLM)
+    second_0230 = datetime(2025, 10, 26, 2, 30, fold=1, tzinfo=STOCKHOLM)
+    assert not job.match(end_of_gap)
+    assert _runs_at(job, end_of_gap)
+    assert job.match(second_0230)
+    assert not _runs_at(job, second_0230)
+
+
+def test_readme_naive_time_in_gap_follows_fold():
+    job = Cron("*/30 * * * *", timezone="Europe/Stockholm")
+    assert iso(job.next_runs(2, "2025-03-30T02:40")) == ["2025-03-30T02:00:00Z", "2025-03-30T02:30:00Z"]
+    assert iso(job.next_runs(2, datetime(2025, 3, 30, 2, 40, fold=1))) == [
+        "2025-03-30T01:00:00Z",
+        "2025-03-30T01:30:00Z",
+    ]
+
+
+def test_readme_daily_interval_after_spring_forward():
+    start = "2025-03-29T00:00"
+    strict = Cron("0 0 * * *", timezone="Europe/Stockholm", interval=86400)
+    guard = Cron("0 0 * * *", timezone="Europe/Stockholm", interval=timedelta(hours=23))
+    assert [d.day for d in strict.next_runs(3, start)] == [30, 1, 2]
+    assert [d.day for d in guard.next_runs(3, start)] == [30, 31, 1]
