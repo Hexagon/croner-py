@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.2.1
+
 - `describe()` keeps the bounds of a stepped year range: `2025-2030/2` is described as
   `in year 2025, 2027, and 2029`, and a longer one as `in every 4 years from 2020 through 2100`. It was
   `in year every 2`, as for `*/2`.
