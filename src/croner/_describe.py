@@ -219,6 +219,15 @@ def _describe_month(p: CronPattern) -> str:
 def _describe_year(p: CronPattern) -> str:
     if p.star_year:
         return ""
-    if p.steps["year"] > 1:
-        return f"in year every {p.steps['year']}"
-    return f"in year {_number_list(_values(p, 'year'))}"
+    values = _values(p, "year")
+    step = p.steps["year"]
+    if step > 1 and values == list(range(step, _FIELD_SIZE["year"] + 1, step)):
+        # The values of */N; year 0 does not exist, so they start at N.
+        return f"in year every {step}"
+    if (
+        step > 1
+        and len(values) > 5
+        and values == list(range(values[0], values[-1] + 1, step))
+    ):
+        return f"in every {step} years from {values[0]} through {values[-1]}"
+    return f"in year {_number_list(values)}"

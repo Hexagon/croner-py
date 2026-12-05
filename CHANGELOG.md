@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `describe()` keeps the bounds of a stepped year range: `2025-2030/2` is described as
+  `in year 2025, 2027, and 2029`, and a longer one as `in every 4 years from 2020 through 2100`. It was
+  `in year every 2`, as for `*/2`.
+
 ## 1.2.0
 
 Brings croner-py up to date with croner (JS) 11.0.1, plus the fixes on its dev branch since, and croner-rust 5.0.1.
