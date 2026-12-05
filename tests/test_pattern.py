@@ -53,6 +53,38 @@ def test_invalid_patterns(pattern):
         Cron(pattern)
 
 
+@pytest.mark.parametrize(
+    "pattern,options,message",
+    [
+        ("* * 32 * *", {}, "Invalid value for day-of-month: 32 (supported range: 1-31)"),
+        ("* * 0 * *", {}, "Invalid value for day-of-month: 0 (supported range: 1-31)"),
+        ("* * 1-32 * *", {}, "Invalid value for day-of-month: 32 (supported range: 1-31)"),
+        ("* * 0-5 * *", {}, "Invalid value for day-of-month: 0 (supported range: 1-31)"),
+        ("* * 1-33/2 * *", {}, "Invalid value for day-of-month: 33 (supported range: 1-31)"),
+        ("* * 5,32 * *", {}, "Invalid value for day-of-month: 32 (supported range: 1-31)"),
+        ("* * 32W * *", {}, "Invalid value for day-of-month: 32 (supported range: 1-31)"),
+        ("* * 0W * *", {}, "Invalid value for day-of-month: 0 (supported range: 1-31)"),
+        ("* * * 13 *", {}, "Invalid value for month: 13 (supported range: 1-12)"),
+        ("* * * 0 *", {}, "Invalid value for month: 0 (supported range: 1-12)"),
+        ("* * * 1-13 *", {}, "Invalid value for month: 13 (supported range: 1-12)"),
+        ("* * * 0-5 *", {}, "Invalid value for month: 0 (supported range: 1-12)"),
+        ("* * * 1-13/2 *", {}, "Invalid value for month: 13 (supported range: 1-12)"),
+        ("* * * 5,13 *", {}, "Invalid value for month: 13 (supported range: 1-12)"),
+        ("* * * * 8", {}, "Invalid value for day_of_week: 8"),
+        ("* * * * 0", {"alternative_weekdays": True}, "Invalid value for day_of_week: 0"),
+        ("* * * * 8", {"alternative_weekdays": True}, "Invalid value for day_of_week: 8"),
+        ("60 * * * * *", {}, "Invalid value for second: 60"),
+        ("60 * * * *", {}, "Invalid value for minute: 60"),
+        ("* 24 * * *", {}, "Invalid value for hour: 24"),
+        ("* * * * * * 0", {}, "Invalid value for year: 0 (supported range: 1-9999)"),
+    ],
+)
+def test_invalid_value_messages(pattern, options, message):
+    with pytest.raises(CronError) as exc_info:
+        Cron(pattern, **options)
+    assert str(exc_info.value) == message
+
+
 def test_cron_error_is_value_error():
     assert issubclass(CronError, ValueError)
 
