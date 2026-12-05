@@ -383,7 +383,7 @@ class CronPattern:
                 index = 0
             if index < 0 or index > 6:
                 written = index + 1 if self.alternative_weekdays else index
-                raise CronError(f"invalid value for day_of_week: {written}")
+                raise CronError(f"Invalid value for day_of_week: {written}")
             self._set_nth_weekday_of_month(index, value)
             return
 
@@ -404,6 +404,14 @@ class CronPattern:
         else:  # pragma: no cover - internal
             raise CronError(f"Invalid part specified: {kind}")
         if not valid:
+            if kind in ("day", "nearest_weekdays"):
+                raise CronError(
+                    f"Invalid value for day-of-month: {index + 1} (supported range: 1-31)"
+                )
+            if kind == "month":
+                raise CronError(
+                    f"Invalid value for month: {index + 1} (supported range: 1-12)"
+                )
             raise CronError(f"Invalid value for {kind}: {index}")
         if not isinstance(value, int):  # pragma: no cover - only day_of_week takes # and L
             raise CronError(f"Invalid value for {kind}: {value}")
