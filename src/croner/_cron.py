@@ -9,14 +9,15 @@ import inspect
 import threading
 import warnings
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, tzinfo
 from typing import Any, Callable, Optional, Union
 
-from ._errors import CronError
+from ._errors import CronError, CronWarning
 from ._pattern import FIXED_TIME_RULES, LAST_OCCURRENCE, MODES, OCCURRENCE_BITMASKS, CronPattern
 from ._zone import UTC, Zone, parse_iso
 
-__all__ = ["Cron", "CronIterator", "scheduled_jobs"]
+__all__ = ["Cron", "CronIterator", "CronValidation", "scheduled_jobs"]
 
 DateLike = Union[datetime, date, str]
 
@@ -29,6 +30,32 @@ _SEARCH_YEARS = 400  # without a year field, the calendar repeats every 400 year
 #: All named jobs. A job is added when created with a ``name``, and removed by ``stop()``.
 scheduled_jobs: list[Cron] = []
 _registry_lock = threading.Lock()
+
+
+@dataclass(frozen=True)
+class CronValidation:
+    """The result of :meth:`Cron.validate`. True when the pattern and options are valid.
+
+    When not, :attr:`message` is the message ``Cron()`` raises. When the error is about one
+    field of the pattern, :attr:`field` names it and :attr:`value` is that field as written.
+    """
+
+    valid: bool
+    message: Optional[str] = None
+    field: Optional[str] = None
+    value: Optional[str] = None
+
+    def __bool__(self) -> bool:
+        return self.valid
+
+
+def _deprecated(old: str, new: str) -> None:
+    """Warn about an API that is removed in croner-py 2.0, at the caller of the caller."""
+    warnings.warn(
+        f"{old} is deprecated and will be removed in croner 2.0, use {new} instead",
+        DeprecationWarning,
+        stacklevel=3,
+    )
 
 
 def _now() -> datetime:
@@ -57,11 +84,11 @@ class Cron:
 
     :param name: Register the job in :data:`scheduled_jobs` under this name.
     :param paused: Start paused.
-    :param kill: Start stopped.
+    :param kill: Start stopped. Deprecated, call ``stop()`` instead.
     :param catch: ``True`` to ignore errors from ``fn``, or a callable ``catch(error, job)``.
     :param daemon: Run the scheduler and the function in daemon threads, so they do
         not keep the process alive.
-    :param unref: Alias of ``daemon``.
+    :param unref: Deprecated alias of ``daemon``.
     :param max_runs: Maximum number of runs, a whole number >= 0. ``None`` for unlimited.
     :param interval: Minimum time between runs, in seconds or as a ``timedelta``.
     :param protect: Skip a run while the previous one is still running.
@@ -82,6 +109,8 @@ class Cron:
     :param fixed_time_rule: Which jobs are fixed-time jobs in DST handling:
         ``"single-value"`` (default), ``"no-wildcard"`` or ``"all"``. See the README.
     :param allow_past: Let a one-off job dated in the past run immediately.
+    :param loop: An ``asyncio`` event loop to run coroutine functions on, such as the
+        application's own loop. Without it, each run gets a new loop of its own.
 
     Times without a time zone (naive datetimes and ISO strings without an offset)
     are read in the job's time zone, or in system local time if none is set.
@@ -95,7 +124,7 @@ class Cron:
         *,
         name: Optional[str] = None,
         paused: bool = False,
-        kill: bool = False,
+        kill: Optional[bool] = None,
         catch: Union[bool, Callable[[BaseException, Cron], Any]] = False,
         unref: Optional[bool] = None,
         daemon: Optional[bool] = None,
@@ -115,17 +144,14 @@ class Cron:
         sloppy_ranges: bool = False,
         allow_past: bool = False,
         fixed_time_rule: str = "single-value",
+        loop: Optional[asyncio.AbstractEventLoop] = None,
     ) -> None:
         if fn is not None and not callable(fn):
             raise CronError("fn must be callable")
 
         # ---- options
         if legacy_mode is not None:
-            warnings.warn(
-                "legacy_mode is deprecated, use dom_and_dow instead",
-                DeprecationWarning,
-                stacklevel=2,
-            )
+            _deprecated("legacy_mode", "dom_and_dow")
             if dom_and_dow is None:
                 dom_and_dow = not legacy_mode
         self.dom_and_dow: bool = bool(dom_and_dow)
@@ -156,6 +182,7 @@ class Cron:
             if timezone is not None:
                 raise CronError("utc_offset and timezone can not be combined")
         if max_runs is not None and max_runs == float("inf") and not isinstance(max_runs, bool):
+            _deprecated('max_runs=float("inf")', "max_runs=None")
             max_runs = None
         elif max_runs is not None:
             max_runs = _whole(max_runs, 1, "max_runs must be None or a whole number")
@@ -166,6 +193,10 @@ class Cron:
                 raise CronError(f"{flag} must be True or False")
         if daemon is not None and unref is not None and daemon != unref:
             raise CronError("daemon and unref are aliases, and can not have different values")
+        if unref is not None:
+            _deprecated("unref", "daemon")
+        if kill is not None:
+            _deprecated("kill", "stop()")
         daemon = bool(daemon if daemon is not None else unref)
 
         self.name: Optional[str] = name
@@ -180,6 +211,9 @@ class Cron:
         self.alternative_weekdays: bool = alternative_weekdays
         self.sloppy_ranges: bool = sloppy_ranges
         self.fixed_time_rule: str = fixed_time_rule
+        if loop is not None and not isinstance(loop, asyncio.AbstractEventLoop):
+            raise CronError("loop must be an asyncio event loop")
+        self.loop: Optional[asyncio.AbstractEventLoop] = loop
         self.timezone = timezone
         self.utc_offset = utc_offset
         self._zone = Zone(utc_offset if utc_offset is not None else timezone)
@@ -201,12 +235,15 @@ class Cron:
         # ---- state
         self._lock = threading.RLock()
         self._kill = bool(kill)
-        self._blocking = False
+        self._running = 0  # runs in progress; they overlap without protect, or with trigger()
         self._previous_run: Optional[datetime] = None
         self._current_run: Optional[datetime] = None
         self._max_runs: Optional[int] = max_runs
         self._paused = bool(paused)
         self._timer: Optional[threading.Timer] = None
+        self._day_shift = timedelta(days=day_offset)
+        # (start_at, run): the last run before now found by _calculate_previous_run
+        self._last_interval_run: Optional[tuple[datetime, datetime]] = None
         self._once: Optional[datetime] = None
         self.fn: Optional[Callable[..., Any]] = None
 
@@ -236,7 +273,7 @@ class Cron:
 
         if fn is not None:
             self.fn = fn
-            self.schedule()
+            self._start(None)
 
     # ================================================================ public API
 
@@ -251,9 +288,19 @@ class Cron:
         reference = start if start is not None else self._current_run
         return [self._zone.aware(d) for d in self._enumerate(n, reference, 1)]
 
-    def previous_runs(self, n: int, reference: Optional[DateLike] = None) -> list[datetime]:
-        """The ``n`` scheduled runs before ``reference`` (default: now), most recent first."""
-        return [self._zone.aware(d) for d in self._enumerate(n, reference, -1)]
+    def previous_runs(
+        self, n: int, start: Optional[DateLike] = None, *, reference: Optional[DateLike] = None
+    ) -> list[datetime]:
+        """The ``n`` scheduled runs before ``start`` (default: now), most recent first.
+
+        ``reference`` is the deprecated name of ``start``.
+        """
+        if reference is not None:
+            if start is not None:
+                raise TypeError("previous_runs() takes start or reference, not both")
+            _deprecated("previous_runs(reference=...)", "previous_runs(start=...)")
+            start = reference
+        return [self._zone.aware(d) for d in self._enumerate(n, start, -1)]
 
     def enumerate(self, start: Optional[DateLike] = None) -> CronIterator:
         """A stateful iterator over runs strictly after ``start`` (default: now)."""
@@ -274,8 +321,9 @@ class Cron:
     def ms_to_next(self, start: Optional[DateLike] = None) -> Optional[int]:
         """Milliseconds from ``start`` (default: now) to the next run, or ``None``.
 
-        Prefer :meth:`time_to_next`, which returns a ``timedelta``.
+        Deprecated, use :meth:`time_to_next`, which returns a ``timedelta``.
         """
+        _deprecated("ms_to_next()", "time_to_next()")
         remaining = self.time_to_next(start)
         return None if remaining is None else int(remaining / timedelta(milliseconds=1))
 
@@ -297,7 +345,8 @@ class Cron:
         return None if self._once is not None else self.pattern.pattern
 
     def get_once(self) -> Optional[datetime]:
-        """The date of a one-off job, or ``None``. Same as :attr:`once`."""
+        """The date of a one-off job, or ``None``. Deprecated, use :attr:`once`."""
+        _deprecated("get_once()", "the once property")
         return self.once
 
     @property
@@ -305,9 +354,34 @@ class Cron:
         """The date of a one-off job, or ``None``."""
         return self._output(self._once)
 
+    @classmethod
+    def validate(cls, pattern: Union[str, datetime, date], **options: Any) -> CronValidation:
+        """Check a pattern and options without creating a job.
+
+        They are read as ``Cron()`` reads them, so a string with a ``:`` is an ISO 8601 date.
+        ``name`` is not checked, and :data:`scheduled_jobs` is left as it is. Raises
+        ``TypeError`` for an option ``Cron()`` does not take, but no ``CronError``.
+
+        >>> bool(Cron.validate("0 0 * * MON-FRI"))
+        True
+        >>> result = Cron.validate("0 0 32 * *")
+        >>> bool(result), result.field, result.value
+        (False, 'day', '32')
+        >>> result.message
+        'Invalid value for day: 32 (supported range: 1-31)'
+        """
+        options.pop("name", None)
+        options.pop("fn", None)
+        try:
+            cls(pattern, **options)
+        except CronError as e:
+            return CronValidation(False, str(e), e.field, e.value)
+        return CronValidation(True)
+
     @property
     def unref(self) -> bool:
-        """Alias of :attr:`daemon`."""
+        """Deprecated alias of :attr:`daemon`."""
+        _deprecated("job.unref", "job.daemon")
         return self.daemon
 
     def is_running(self) -> bool:
@@ -320,12 +394,13 @@ class Cron:
         )
 
     def is_stopped(self) -> bool:
-        """Permanently stopped through ``stop()``."""
+        """Permanently stopped: through ``stop()``, or by a scheduled job that has no runs
+        left (a one-off job that has run, ``max_runs`` used up or ``stop_at`` passed)."""
         return self._kill
 
     def is_busy(self) -> bool:
         """The scheduled function is currently running."""
-        return self._blocking
+        return self._running > 0
 
     def current_run(self) -> Optional[datetime]:
         """Start time of the current, or last, run."""
@@ -362,6 +437,11 @@ class Cron:
 
     def schedule(self, fn: Optional[Callable[..., Any]] = None) -> Cron:
         """Schedule ``fn`` (or the function given to the constructor)."""
+        return self._start(fn)
+
+    def _start(self, fn: Optional[Callable[..., Any]]) -> Cron:
+        """schedule(), also called directly by __init__ and __call__, so that a warning
+        points at the code that called one of the three."""
         with self._lock:
             if fn is not None and self.fn is not None:
                 raise CronError(
@@ -371,6 +451,13 @@ class Cron:
                 if not callable(fn):
                     raise CronError("fn must be callable")
                 self.fn = fn
+            if self.fn is not None and not self._kill and self._next_target(None, _now()) is None:
+                warnings.warn(
+                    f"{self!r} has no runs ahead, so it never runs. Check the pattern, "
+                    "start_at, stop_at and max_runs.",
+                    CronWarning,
+                    stacklevel=3,
+                )
             self._schedule()
         return self
 
@@ -386,7 +473,7 @@ class Cron:
             if len(args) != 1 or kwargs or not callable(args[0]):
                 raise TypeError("a job without a function must be called with one function to decorate")
             fn = args[0]
-            self.schedule(fn)
+            self._start(fn)
             for attr in ("__module__", "__name__", "__qualname__", "__doc__"):
                 with contextlib.suppress(AttributeError, TypeError):
                     object.__setattr__(self, attr, getattr(fn, attr))
@@ -410,9 +497,16 @@ class Cron:
         with self._lock:
             if self._kill:
                 return
+            # A timer that is already set would run the job a second time
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
             current = now or _now()
             nxt = self._next_target(None, current)
             if nxt is None:
+                # No runs left: a scheduled job is done, as if stopped
+                if self.fn is not None:
+                    self.stop()
                 return
             wait = (nxt - current).total_seconds()
 
@@ -422,6 +516,8 @@ class Cron:
                 previous = None
             target = self._next_target(previous, current)
             if target is None:
+                if self.fn is not None:
+                    self.stop()
                 return
 
             wait = min(wait, _MAX_DELAY)
@@ -435,11 +531,13 @@ class Cron:
 
     def _check_trigger(self, target: datetime) -> None:
         with self._lock:
-            if self._kill:
+            # Ignore a timer that was replaced or cancelled after it had fired
+            if self._kill or self._timer is not threading.current_thread():
                 return
+            self._timer = None
             now = _now()
             should_run = not self._paused and now >= target
-            blocked = self._blocking and bool(self.protect)
+            blocked = self._running > 0 and bool(self.protect)
             if should_run and not blocked:
                 if self._max_runs is not None:
                     self._max_runs -= 1
@@ -454,8 +552,9 @@ class Cron:
         self.protect(self)  # type: ignore[operator]
 
     def _begin_run(self, now: datetime) -> None:
-        self._blocking = True
-        self._current_run = now
+        with self._lock:
+            self._running += 1
+            self._current_run = now
 
     def _run(self, now: datetime) -> None:
         try:
@@ -469,16 +568,43 @@ class Cron:
             else:
                 self._call_fn()
         finally:
-            self._previous_run = now
-            self._blocking = False
+            with self._lock:
+                self._previous_run = now
+                self._running -= 1
 
     def _call_fn(self) -> None:
         fn = self.fn
         if fn is None:
             return
         result = fn(*_arguments(fn, self, self.context))
-        if inspect.isawaitable(result):
+        if not inspect.isawaitable(result):
+            return
+        if self.loop is None:
             _run_awaitable(result)
+            return
+
+        async def runner() -> Any:
+            return await result
+
+        try:
+            in_loop = asyncio.get_running_loop() is self.loop
+        except RuntimeError:
+            in_loop = False
+        if not in_loop:
+            # Wait for the run, so that protect, catch and is_busy() follow it
+            asyncio.run_coroutine_threadsafe(runner(), self.loop).result()
+            return
+        # trigger() from a coroutine on the loop itself: waiting would block the loop
+        task = self.loop.create_task(runner())
+        task.add_done_callback(self._task_done)
+
+    def _task_done(self, task: asyncio.Task[Any]) -> None:
+        if task.cancelled() or not self.catch:
+            return
+        error = task.exception()
+        if error is not None and callable(self.catch):
+            with contextlib.suppress(Exception):
+                self.catch(error, self)
 
     # ================================================================ search
 
@@ -520,37 +646,37 @@ class Cron:
             current = run
         return runs
 
-    def _offset(self) -> timedelta:
-        return timedelta(days=self.day_offset)
-
-    def _shift(self, value: Optional[Union[DateLike]]) -> Optional[datetime]:
-        if value is None:
-            return None
-        return self._to_instant(value) - self._offset()
+    def _once_run(self) -> Optional[datetime]:
+        """When a one-off job runs: its date, ``day_offset`` days later at the same wall
+        clock time. A repeated time is its first occurrence, and a time in a DST gap moves
+        forward by the length of the gap."""
+        once = self._once
+        if once is None or not self.day_offset:
+            return once
+        zone = self._zone
+        return zone.to_instant(zone.wall(once) + self._day_shift)
 
     def _next_target(self, reference: Optional[DateLike], now: datetime) -> Optional[datetime]:
-        """The next actual run after ``reference`` (default: ``now``), with day_offset applied."""
+        """The next run after ``reference`` (default: ``now``)."""
         try:
-            found = self._next(
-                self._shift(reference),
-                now - self._offset(),
-                self._shift(self.start_at),
-                self._shift(self.stop_at),
+            return self._next(
+                None if reference is None else self._to_instant(reference),
+                now,
+                self.start_at,
+                self.stop_at,
             )
         except OverflowError:
             return None
-        return found + self._offset() if found is not None else None
 
     def _previous_target(self, reference: Optional[DateLike], now: datetime) -> Optional[datetime]:
         try:
-            found = self._previous(
-                self._shift(reference if reference is not None else now),
-                self._shift(self.start_at),
-                self._shift(self.stop_at),
+            return self._previous(
+                self._to_instant(reference if reference is not None else now),
+                self.start_at,
+                self.stop_at,
             )
         except OverflowError:
             return None
-        return found + self._offset() if found is not None else None
 
     def _next(
         self,
@@ -562,29 +688,30 @@ class Cron:
         is_enumerating = previous is not None
         has_previous = previous is not None or self._current_run is not None
 
-        # With start_at and interval and no previous run, find where the last run would have been
-        start_in_future_with_interval = False
+        # With start_at and interval and no previous run, find where the last run would have been.
+        # With start_at in the future there is none, and the first run is the first match from
+        # start_at on, not delayed by the interval.
         if previous is None and start_at is not None and self.interval:
             previous = self._calculate_previous_run(start_at, now)
-            if previous is not None:
-                has_previous = True
-            start_in_future_with_interval = previous is None
+            has_previous = previous is not None
 
         reference = previous if previous is not None else now
 
-        # Never search from before start_at
+        # Never search from before start_at. A run before start_at does not count, so the
+        # interval does not delay the first run.
         if start_at is not None and reference < start_at:
-            reference = start_at if start_in_future_with_interval else start_at - _ONE_SECOND
+            reference = start_at - _ONE_SECOND
+            has_previous = False
 
-        if self._once is not None:
-            found: Optional[datetime] = self._once
-            once = self._once
+        once = self._once_run()
+        if once is not None:
+            found: Optional[datetime] = once
             past = reference - once
             if (
                 (start_at is not None and once < start_at - self._start_at_rounding)
                 or (
                     self._current_run is not None
-                    and once + self._offset() <= self._current_run
+                    and once <= self._current_run
                 )
                 or (
                     past >= timedelta(0)
@@ -593,8 +720,6 @@ class Cron:
                 )
             ):
                 return None
-        elif start_in_future_with_interval:
-            found = reference
         else:
             found = self._find_occurrence(reference, 1, has_previous)
 
@@ -616,30 +741,44 @@ class Cron:
         ref = reference if reference is not None else _now()
         if stop_at is not None and ref > stop_at:
             ref = stop_at
-        if self._once is not None:
-            return self._once if self._once < ref else None
+        once = self._once_run()
+        if once is not None:
+            return once if once < ref else None
         found = self._find_occurrence(ref, -1)
         if found is None or (start_at is not None and found < start_at):
             return None
         return found
 
     def _calculate_previous_run(self, start_at: datetime, now: datetime) -> Optional[datetime]:
-        """The last run, counted from ``start_at``, that has no successor at or before ``now``.
+        """The last run at or before ``now``, counted from ``start_at``. ``None`` if the
+        first run, the first match from ``start_at`` on, is still ahead.
 
         Each run is the first match at least ``interval`` after the one before, so the runs
         are walked one by one. On ordinary days (see :meth:`_ordinary_days`), the runs of a
         day only depend on the time of its first run, so the first run of the next day is
         remembered by that time, and whole days are skipped once a time comes round again.
+
+        The runs since ``start_at`` are the same on every call, so the walk continues from
+        the last run found by the call before. It starts over if that run is after ``now``,
+        as when the clock went back or an iterator searches from an earlier time.
         """
         if start_at > now:
             return None
+        cached = self._last_interval_run
+        if cached is not None and cached[0] == start_at and cached[1] <= now:
+            previous = cached[1]
+        else:
+            # start_at is not a run unless the pattern matches it, so start from the first match
+            first_run = self._find_occurrence(start_at - _ONE_SECOND, 1)
+            if first_run is None or first_run > now:
+                return None
+            previous = first_run
         step = timedelta(seconds=self.interval)
         skip_days = self.interval < 86400
         zone = self._zone
         next_first: dict[time, time] = {}  # time of the first run of a day -> of the next day
         first: Optional[datetime] = None  # wall clock time of the first run of the current day
         at_first = False  # ``previous`` is ``first``
-        previous = start_at
         while previous + step <= now:
             if at_first and first is not None and skip_days:
                 while True:
@@ -654,7 +793,8 @@ class Cron:
                 if previous + step > now:
                     break
             nxt = self._find_occurrence(previous, 1, True)
-            if nxt is None:
+            # A run after now has not happened yet, it is the next run
+            if nxt is None or nxt > now:
                 break
             wall = zone.wall(nxt)
             if wall.date() != zone.wall(previous).date():
@@ -670,14 +810,15 @@ class Cron:
             else:
                 at_first = False
             previous = nxt
+        self._last_interval_run = (start_at, previous)
         return previous
 
     def _ordinary_days(self, day: date) -> bool:
         """``day`` and the day after both match the date fields of the pattern, and the
         UTC offset stays the same through both."""
         p = self.pattern
-        days = (day, day + _ONE_DAY)
-        for d in days:
+        pattern_day = day - self._day_shift
+        for d in (pattern_day, pattern_day + _ONE_DAY):
             if (
                 (not p.star_year and not p.year[d.year])
                 or not p.month[d.month - 1]
@@ -747,8 +888,9 @@ class Cron:
     ) -> Optional[datetime]:
         """Walk the wall clock from ``start`` to the first match that runs after
         (direction 1) or before (-1) ``reference``."""
+        # The search is on the pattern's wall clock, day_offset days before the actual one
         try:
-            exact = self._zone.wall(start)
+            exact = self._zone.wall(start) - self._day_shift
         except (OverflowError, ValueError, OSError):
             return None
         wall = exact.replace(microsecond=0)
@@ -770,8 +912,11 @@ class Cron:
             candidate = self._search(candidate, direction, direction, limit_year)
         return None
 
-    def _run_at(self, wall: datetime, reference: datetime, direction: int) -> Optional[datetime]:
-        """When a matching wall clock time runs, if that is ahead of ``reference``.
+    def _run_at(self, match: datetime, reference: datetime, direction: int) -> Optional[datetime]:
+        """When a matching wall clock time of the pattern runs, if that is ahead of ``reference``.
+
+        It runs at the same wall clock time ``day_offset`` days later, so the DST rules
+        below apply to the day it runs on.
 
         DST rules, shared with croner (JS) and croner-rust:
 
@@ -788,6 +933,7 @@ class Cron:
             return (instant - reference) * direction > timedelta(0)
 
         try:
+            wall = match + self._day_shift
             resolved = zone.resolve(wall)
         except (OverflowError, ValueError, OSError):
             return None
@@ -813,7 +959,7 @@ class Cron:
         after_offset = zone._at(wall, 1)
         before_offset = zone._at(wall, 0)
         gap_end = zone.find_offset_change(min(after_offset, before_offset), max(after_offset, before_offset))
-        if ahead(gap_end) and self._date_matches(zone.wall(gap_end)):
+        if ahead(gap_end) and self._date_matches(zone.wall(gap_end) - self._day_shift):
             return gap_end
         return None
 

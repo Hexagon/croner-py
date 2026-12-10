@@ -13,10 +13,14 @@ overflows into March. Those differences are reported separately, after checking 
 Python answer is the earlier, valid one.
 
 Where croner (JS) and croner-rust disagree, croner-py follows croner-rust, and those differences
-are reported separately too: croner (JS) rejects LW in a day-of-month list (L,LW) and day-of-week
-ranges that wrap around the week with alternativeWeekdays (SAT-SUN), which croner-py accepts. A
-fixed-time job in a DST gap that ends on the next day also differs, but none of the time zones and
-transitions here has such a gap.
+are reported separately too: croner (JS) before 11.1 rejects LW in a day-of-month list (L,LW) and
+day-of-week ranges that wrap around the week with alternativeWeekdays (SAT-SUN), which croner-py
+accepts. A fixed-time job in a DST gap that ends on the next day also differs, but none of the time
+zones and transitions here has such a gap.
+
+croner-py moves the runs of day_offset by calendar days, to the same wall clock time, and
+croner (JS) by 24 hours. Across a DST change they differ by the change; those differences are
+reported separately as well.
 """
 
 import json
@@ -127,9 +131,32 @@ def iso(d):
     return d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + f"{d.microsecond // 1000:03d}Z"
 
 
+def parse(text):
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def calendar_day_offset(job, plain, p, j, n_days):
+    """Whether croner-py and croner (JS) differ only as day_offset in calendar days and in
+    24 hours do: each pair of runs at most an hour apart, and each croner-py run, moved back
+    by n_days calendar days, a match of the pattern on the wall clock."""
+    if p["match"] != j["match"]:
+        return False
+    for key in ("next", "prev"):
+        if len(p[key]) != len(j[key]):
+            return False
+        for a, b in zip(p[key], j[key]):
+            if abs(parse(a) - parse(b)) > timedelta(hours=1):
+                return False
+            wall = parse(a).astimezone(job._zone.tzinfo).replace(tzinfo=None) - timedelta(days=n_days)
+            if not (plain.match(wall) or plain._date_matches(wall)):
+                return False
+    return True
+
+
 bad = 0
 FEB29 = [0]
 RUST = [0]
+DAY_OFFSET = [0]
 for c, j in zip(cases, js):
     o = c["options"]
     kw = {}
@@ -176,10 +203,18 @@ for c, j in zip(cases, js):
         if ok:
             FEB29[0] += 1
             continue
+        # croner-py moves day_offset runs by calendar days, to the same wall clock time;
+        # croner (JS) by 24 hours, which differs across a DST change
+        if o.get("dayOffset") and "error" not in p and "error" not in j:
+            plain = Cron(c["pattern"], **{k: v for k, v in kw.items() if k != "day_offset"})
+            if calendar_day_offset(job, plain, p, j, o["dayOffset"]):
+                DAY_OFFSET[0] += 1
+                continue
         bad += 1
         if bad <= 8:
             print("MISMATCH", c, "\n  js:", j, "\n  py:", p)
 print(
     f"{len(cases) - bad}/{len(cases)} agree, {FEB29[0]} of them differ only by the croner (JS) February 29 "
-    f"overflow, {RUST[0]} only where croner-py follows croner-rust"
+    f"overflow, {RUST[0]} only where croner-py follows croner-rust, {DAY_OFFSET[0]} only by day_offset "
+    "in calendar days across a DST change"
 )

@@ -61,10 +61,12 @@ def test_interval_with_start_at_in_the_future():
 def _walk_runs_from(job, start_at, now):
     """The runs from start_at one by one, as _calculate_previous_run did before it skipped days."""
     step = timedelta(seconds=job.interval)
-    previous = start_at
+    previous = job._find_occurrence(start_at - timedelta(seconds=1), 1)
+    if previous is None or previous > now:
+        return None
     while previous + step <= now:
         nxt = job._find_occurrence(previous, 1, True)
-        if nxt is None:
+        if nxt is None or nxt > now:
             break
         previous = nxt
     return previous
@@ -207,7 +209,8 @@ def test_inputs_types():
 
 def test_ms_to_next():
     job = Cron("0 0 12 * * *", timezone="UTC")
-    assert job.ms_to_next("2024-01-01T11:59:59.5Z") == 500
+    with pytest.deprecated_call():
+        assert job.ms_to_next("2024-01-01T11:59:59.5Z") == 500
 
 
 # ---------------------------------------------------------------- one-off jobs
@@ -217,7 +220,7 @@ def test_once_job():
     future = datetime.now(UTC) + timedelta(days=1)
     job = Cron(future)
     assert job.get_pattern() is None
-    assert job.get_once() == future
+    assert job.once == future
     assert job.next_run() == future
     assert job.next_runs(3) == [future]
     assert job.match(future)
@@ -226,7 +229,7 @@ def test_once_job():
 
 def test_once_job_from_string_in_timezone():
     job = Cron("2099-06-01T12:00:00", timezone="Asia/Tokyo")
-    assert fmt([job.get_once()]) == ["2099-06-01 03:00:00"]
+    assert fmt([job.once]) == ["2099-06-01 03:00:00"]
 
 
 def test_once_job_in_the_past():
@@ -284,7 +287,7 @@ def wait_for(predicate, timeout=5.0):
 
 def test_schedule_runs_and_max_runs():
     calls = []
-    job = Cron("* * * * * *", lambda j, ctx: calls.append(ctx), max_runs=2, context="ctx", unref=True)
+    job = Cron("* * * * * *", lambda j, ctx: calls.append(ctx), max_runs=2, context="ctx", daemon=True)
     try:
         assert wait_for(lambda: len(calls) == 2, 4)
         time.sleep(1.2)
@@ -299,8 +302,8 @@ def test_schedule_runs_and_max_runs():
 def test_callback_arity():
     calls = []
     jobs = [
-        Cron("* * * * * *", lambda: calls.append(0), max_runs=1, unref=True),
-        Cron("* * * * * *", lambda j: calls.append(1), max_runs=1, unref=True),
+        Cron("* * * * * *", lambda: calls.append(0), max_runs=1, daemon=True),
+        Cron("* * * * * *", lambda j: calls.append(1), max_runs=1, daemon=True),
     ]
     try:
         assert wait_for(lambda: sorted(calls) == [0, 1], 3)
@@ -311,7 +314,7 @@ def test_callback_arity():
 
 def test_decorator_and_trigger():
     calls = []
-    job = Cron("0 0 0 1 1 * 2099", paused=True, unref=True)
+    job = Cron("0 0 0 1 1 * 2099", paused=True, daemon=True)
 
     @job
     def task(j):
@@ -337,7 +340,7 @@ def test_async_function():
         await asyncio.sleep(0)
         done.set()
 
-    job = Cron("* * * * * *", task, max_runs=1, unref=True)
+    job = Cron("* * * * * *", task, max_runs=1, daemon=True)
     try:
         assert done.wait(3)
     finally:
@@ -350,7 +353,7 @@ def test_catch():
     def boom():
         raise RuntimeError("boom")
 
-    job = Cron("* * * * * *", boom, max_runs=1, catch=lambda e, j: errors.append(str(e)), unref=True)
+    job = Cron("* * * * * *", boom, max_runs=1, catch=lambda e, j: errors.append(str(e)), daemon=True)
     try:
         assert wait_for(lambda: errors == ["boom"], 3)
         assert not job.is_busy()
@@ -365,7 +368,7 @@ def test_protect():
         "* * * * * *",
         lambda: release.wait(5),
         protect=lambda j: blocked.append(j),
-        unref=True,
+        daemon=True,
     )
     try:
         assert wait_for(lambda: len(blocked) >= 1, 4)
@@ -377,7 +380,7 @@ def test_protect():
 
 def test_pause_resume_stop():
     calls = []
-    job = Cron("* * * * * *", lambda: calls.append(1), paused=True, unref=True)
+    job = Cron("* * * * * *", lambda: calls.append(1), paused=True, daemon=True)
     try:
         time.sleep(1.5)
         assert calls == []
@@ -401,9 +404,14 @@ def test_invalid_max_runs(max_runs):
         Cron("* * * * *", max_runs=max_runs)
 
 
-@pytest.mark.parametrize("max_runs,expected", [(None, None), (float("inf"), None), (0, 0), (3, 3), (2.0, 2)])
+@pytest.mark.parametrize("max_runs,expected", [(None, None), (0, 0), (3, 3), (2.0, 2)])
 def test_valid_max_runs(max_runs, expected):
     assert Cron("* * * * *", max_runs=max_runs).runs_left() == expected
+
+
+def test_max_runs_infinity_is_deprecated():
+    with pytest.deprecated_call(match="max_runs=None"):
+        assert Cron("* * * * *", max_runs=float("inf")).runs_left() is None
 
 
 def test_max_runs_zero_never_runs():
@@ -430,3 +438,129 @@ def test_stop_at_after_start_at_is_compared_as_instants():
     assert job.next_run("2025-01-01T00:00:00Z") == datetime(2025, 1, 1, 0, 30, tzinfo=UTC)
     with pytest.raises(CronError):
         Cron("* * * * *", timezone="Europe/Stockholm", start_at=start, stop_at="2025-01-01T01:15")
+
+
+# ------------------------------------------------------------ interval with start_at
+
+
+def _frozen_now(monkeypatch, value):
+    from croner import _cron
+
+    monkeypatch.setattr(_cron, "_now", lambda: value)
+
+
+def test_interval_with_past_start_at_does_not_skip_the_next_run(monkeypatch):
+    # The match after previous + interval is still ahead, it is the next run
+    _frozen_now(monkeypatch, datetime(2026, 12, 3, 23, 58, tzinfo=UTC))
+    job = Cron("0 0 0 * * *", timezone="UTC", interval=3600, start_at="2026-12-03T21:58:56.770Z")
+    assert fmt([job.next_run()]) == ["2026-12-04 00:00:00"]
+    assert fmt(job.next_runs(2)) == ["2026-12-04 00:00:00", "2026-12-05 00:00:00"]
+
+
+def test_interval_with_future_start_at_runs_at_the_first_match(monkeypatch):
+    _frozen_now(monkeypatch, datetime(2026, 12, 9, tzinfo=UTC))
+    start_at = "2026-12-12T10:30:00Z"
+    for pattern, interval, first in [
+        ("0 0 12 * * *", 3600, "2026-12-12 12:00:00"),
+        ("0 0 * * * *", 60, "2026-12-12 11:00:00"),
+        ("0 0 * * * *", 7200, "2026-12-12 11:00:00"),
+        ("* * * * * *", 3600, "2026-12-12 10:30:00"),
+    ]:
+        job = Cron(pattern, timezone="UTC", interval=interval, start_at=start_at)
+        assert fmt([job.next_run()]) == [first], pattern
+        assert fmt([next(job.enumerate())]) == [first], pattern
+    job = Cron("0 0 12 * * *", timezone="UTC", interval=3600, start_at=start_at)
+    assert fmt(job.next_runs(2)) == ["2026-12-12 12:00:00", "2026-12-13 12:00:00"]
+
+
+def test_interval_with_past_start_at_continues_from_the_last_run_found(monkeypatch):
+    from croner import _cron
+
+    start = datetime(2026, 3, 1, tzinfo=UTC)
+    now = [start + timedelta(days=30)]
+    monkeypatch.setattr(_cron, "_now", lambda: now[0])
+    options = {"interval": 7, "timezone": "America/New_York", "start_at": start}
+    job = Cron("*/3 * * * * *", **options)
+    # Across the DST change on 8 March, back 36 hours and forward 48 hours
+    for step in (timedelta(seconds=5), timedelta(hours=-36), timedelta(hours=48), timedelta(seconds=11)):
+        now[0] += step
+        assert job.next_run() == Cron("*/3 * * * * *", **options).next_run()
+    calls = []
+    original = job._find_occurrence
+    monkeypatch.setattr(job, "_find_occurrence", lambda *a, **k: calls.append(1) or original(*a, **k))
+    job.next_run()
+    assert len(calls) <= 2
+
+
+# ------------------------------------------------------------ scheduling state
+
+
+def test_jobs_that_finish_on_their_own_are_stopped():
+    once = Cron(datetime.now(UTC) + timedelta(milliseconds=100), lambda: None, name="done-once")
+    max_runs = Cron("* * * * * *", lambda: None, name="done-max", max_runs=1)
+    until = Cron("* * * * * *", lambda: None, name="done-until", stop_at=datetime.now(UTC) + timedelta(seconds=1.1))
+    time.sleep(2.5)
+    for job in (once, max_runs, until):
+        assert job.is_stopped(), job.name
+        assert not job.is_running()
+        assert job not in scheduled_jobs
+    # The names can be used again
+    Cron("* * * * *", name="done-once").stop()
+
+
+def test_a_job_without_function_is_not_stopped():
+    job = Cron("0 0 0 1 1 * 2000")
+    assert job.next_run() is None
+    assert not job.is_stopped()
+
+
+def test_is_busy_and_protect_with_overlapping_runs():
+    release = threading.Event()
+    calls = []
+
+    def fn():
+        calls.append(1)
+        if len(calls) == 1:
+            release.wait(5)
+
+    job = Cron("* * * * * *", fn, protect=True)
+    try:
+        long_run = threading.Thread(target=job.trigger)
+        long_run.start()
+        time.sleep(0.05)
+        job.trigger()  # a short run, which ends first
+        assert job.is_busy()
+        time.sleep(1.5)
+        # No scheduled run while the long run goes on
+        assert len(calls) == 2
+    finally:
+        release.set()
+        job.stop()
+    long_run.join()
+    assert not job.is_busy()
+
+
+def test_schedule_again_does_not_run_twice():
+    counter = []
+    job = Cron("* * * * * *", lambda: counter.append(1))
+    job.schedule()
+    job.schedule()
+    time.sleep(2.05)
+    job.stop()
+    assert 1 <= len(counter) <= 3
+    count = len(counter)
+    time.sleep(1.2)
+    assert len(counter) == count
+
+
+def test_schedule_inside_the_function_does_not_run_twice():
+    counter = []
+
+    def fn(job):
+        counter.append(1)
+        job.schedule()
+
+    job = Cron("* * * * * *", fn, max_runs=3)
+    time.sleep(4.2)
+    job.stop()
+    assert len(counter) == 3

@@ -51,6 +51,7 @@ include = ["src/croner", "tests", "README.md", "CHANGELOG.md", "LICENSE"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+filterwarnings = ["error::DeprecationWarning", "error::croner.CronWarning"]
 
 [tool.ruff]
 line-length = 120

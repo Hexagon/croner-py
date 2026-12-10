@@ -79,7 +79,23 @@ job.schedule(lambda job, context: None)
 
 The function is called as `fn(job, context)`, where `context` is the `context` option. A function that
 takes fewer arguments gets fewer: `fn(job)` or `fn()`. Coroutine functions (`async def`) are run to
-completion with `asyncio.run()` in the worker thread.
+completion with `asyncio.run()` in the worker thread, so each run gets a new event loop.
+
+To run them on your application's event loop instead, so they can use what is bound to it (a client
+session, a database pool, an `asyncio.Queue`), pass the loop as `loop`:
+
+```python
+async def main():
+    @Cron("*/5 * * * * *", daemon=True, loop=asyncio.get_running_loop())
+    async def poll():
+        await session.get(...)  # the application's aiohttp session
+    ...
+```
+
+The worker thread waits for each run, so `protect`, `catch` and `is_busy()` follow it. The loop has
+to be running: while it is blocked or stopped, runs wait, and with `protect` later runs are skipped.
+After the loop is closed, a run raises `RuntimeError`, which `catch` receives. `trigger()` called from
+a coroutine on the loop itself starts the run as a task and returns without waiting for it.
 
 Each run happens in a thread of its own, so a slow run does not delay the schedule (use `protect` to
 prevent overlapping runs). Scheduler threads are not daemon threads, so the interpreter keeps running
@@ -104,10 +120,10 @@ hourly_report.stop()
 ```python
 job.next_run(start=None)              # The next run (datetime), or None.
 job.next_runs(10, start=None)         # The next 10 runs.
-job.previous_runs(10, reference=None) # The 10 previous scheduled runs, most recent first.
+job.previous_runs(10, start=None)     # The 10 previous scheduled runs, most recent first.
 job.enumerate(start=None)             # An iterator over the runs after start, with peek() and reset().
 job.time_to_next(start=None)          # Time to the next run (timedelta), or None.
-job.ms_to_next(start=None)            # The same in milliseconds (int).
+job.ms_to_next(start=None)            # Deprecated: the same in milliseconds (int).
 job.current_run()                     # When the current (or last) run started.
 job.previous_run()                    # When the previous run started.
 job.runs_left()                       # Runs left, None for unlimited.
@@ -115,13 +131,18 @@ job.runs_left()                       # Runs left, None for unlimited.
 job.match(date)                       # Whether a datetime or ISO 8601 string matches the pattern.
 
 job.is_running()                      # Scheduled, and not paused or stopped.
-job.is_stopped()                      # Stopped with stop().
+job.is_stopped()                      # Stopped with stop(), or a scheduled job with no runs left.
 job.is_busy()                         # The function is running right now.
 
 job.get_pattern()                     # The original pattern, or None for one-off jobs.
-job.once                              # The date of a one-off job, or None. Also job.get_once().
+job.once                              # The date of a one-off job, or None. Deprecated: job.get_once().
 job.describe()                        # Human readable description of the pattern.
 ```
+
+A scheduled job stops by itself when it has no runs left: a one-off job after its run, `max_runs`
+used up or `stop_at` passed. It is then removed from `scheduled_jobs`, so its name can be used again.
+`next_run()` returns `None` both then and for a pattern that never matches, such as `0 0 31 2 *`.
+Scheduling a function on a job that never runs warns with `croner.CronWarning`, a `RuntimeWarning`.
 
 `iter(job)` is the same as `job.enumerate()`, so a job can be used directly in a `for` loop or with
 `itertools`. Without `stop_at` or `max_runs` the iterator is endless.
@@ -160,7 +181,7 @@ and compare correctly as instants.
 | catch                | False   | bool \| callable    | Catch errors raised by the function. `True` silently ignores them, a callable is called as `catch(error, job)`. |
 | timezone             | None    | str \| tzinfo       | Time zone in Europe/Stockholm format, or a `tzinfo` (`zoneinfo`, `dateutil`, or `pytz`, which is read through `zoneinfo`). |
 | utc_offset           | None    | int \| timedelta    | Schedule with a fixed UTC offset, in minutes or as a `timedelta`. This does not take DST into account, you probably want `timezone`. |
-| start_at             | None    | datetime \| str     | Earliest run. Inclusive, a run exactly at `start_at` is included (except when `interval` is set). |
+| start_at             | None    | datetime \| str     | Earliest run. Inclusive, a run exactly at `start_at` is included. With `interval`, the first run is the first match from `start_at` on, and the interval is counted from there. |
 | stop_at              | None    | datetime \| str     | Stop before this date. Exclusive, a run exactly at `stop_at` is not included. Must be after `start_at`. |
 | interval             | 0       | int \| timedelta    | Minimum time between runs, in seconds or as a `timedelta`. Counted in elapsed time, so a DST change in between neither shortens nor stretches it. |
 | paused               | False   | bool                | Start paused. |
@@ -168,16 +189,33 @@ and compare correctly as instants.
 | dom_and_dow          | False   | bool                | Combine day-of-month and day-of-week with AND (True) or OR (False). |
 | legacy_mode          | -       | bool                | **Deprecated:** use `dom_and_dow`. Inverse of `dom_and_dow`. |
 | daemon               | False   | bool                | Run the scheduler and the function in daemon threads, so the process can exit while the job is scheduled. |
-| unref                | False   | bool                | Alias of `daemon`. |
+| unref                | False   | bool                | **Deprecated:** use `daemon`. Alias of `daemon`. |
 | protect              | False   | bool \| callable    | Over-run protection: skip runs while a previous run is still going. A callable is called as `protect(job)` for each skipped run. |
 | alternative_weekdays | False   | bool                | Quartz-style weekday numbering (1 = Sunday, 2 = Monday, ..., 7 = Saturday). |
 | allow_past           | False   | bool                | Let a one-off job dated in the past run immediately. Otherwise only one dated within the last second does. |
-| day_offset           | 0       | int                 | Shift every run by a number of days, e.g. `-1` for the day before each match. All methods and `start_at` / `stop_at` refer to the shifted time. |
+| day_offset           | 0       | int                 | Shift every run by a number of calendar days, to the same wall clock time, e.g. `-1` for the day before each match. The DST rules apply on the day of the run. All methods except `match()`, and `start_at` / `stop_at`, refer to the shifted time. |
 | mode                 | "auto"  | str                 | How many fields the pattern has: `"auto"`, `"5-part"`, `"6-part"`, `"7-part"`, `"5-or-6-parts"` or `"6-or-7-parts"`. |
 | sloppy_ranges        | False   | bool                | Accept non-standard steps, like `/10`, `5/5` or `30/30`. By default only `*/step` and `min-max/step` are allowed. |
 | fixed_time_rule      | "single-value" | str          | Which jobs are fixed-time jobs in DST handling: `"single-value"`, `"no-wildcard"` or `"all"`. See DST below. |
+| loop                 | None    | asyncio event loop  | Run coroutine functions on this loop, see above. |
 
-Invalid patterns and options raise `croner.CronError`, a subclass of `ValueError`.
+Invalid patterns and options raise `croner.CronError`, a subclass of `ValueError`. When the error is
+about one field of the pattern, `error.field` names it (`"second"`, `"minute"`, `"hour"`, `"day"`,
+`"month"`, `"day_of_week"` or `"year"`) and `error.value` is that field as written, otherwise both are
+`None`.
+
+To check a pattern without creating a job, for example user input, use `Cron.validate()`. It takes the
+same arguments as `Cron()`, ignores `name` and never raises `CronError`. The result is true when the
+pattern and options are valid:
+
+```python
+Cron.validate("0 0 * * MON-FRI")
+# CronValidation(valid=True, message=None, field=None, value=None)
+Cron.validate("0 0 32 * *")
+# CronValidation(valid=False, message='Invalid value for day: 32 (supported range: 1-31)', field='day', value='32')
+if not Cron.validate(text, timezone="Europe/Stockholm"):
+    ...
+```
 
 #### Pattern
 
@@ -314,6 +352,21 @@ At 09:00, on Monday, Tuesday, Wednesday, Thursday, and Friday.
 ```
 
 Use `--start` to list runs after another date, and `--previous` for previous runs.
+
+## Deprecated
+
+These names warn with `DeprecationWarning` since 1.3 and are removed in 2.0, see
+[docs/plan-2.0.md](docs/plan-2.0.md):
+
+| Deprecated                         | Use instead                 |
+|------------------------------------|-----------------------------|
+| `job.ms_to_next()`                 | `job.time_to_next()`        |
+| `job.get_once()`                   | `job.once`                  |
+| `unref=`, `job.unref`              | `daemon=`, `job.daemon`     |
+| `legacy_mode=`                     | `dom_and_dow=`              |
+| `kill=True`                        | `job.stop()`                |
+| `max_runs=float("inf")`            | `max_runs=None`             |
+| `previous_runs(n, reference=...)`  | `previous_runs(n, start=...)` |
 
 ## Development
 
