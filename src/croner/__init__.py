@@ -8,10 +8,19 @@ and schedule functions.
 >>> job.next_run()  # doctest: +SKIP
 """
 
-from ._cron import Cron, CronIterator, scheduled_jobs
-from ._errors import CronError
+from ._cron import Cron, CronIterator, CronValidation, scheduled_jobs
+from ._errors import CronError, CronWarning
 from ._pattern import CronPattern
 
-__version__ = "1.2.1"
+__version__ = "1.3.0"
 
-__all__ = ["Cron", "CronError", "CronIterator", "CronPattern", "__version__", "scheduled_jobs"]
+__all__ = [
+    "Cron",
+    "CronError",
+    "CronIterator",
+    "CronPattern",
+    "CronValidation",
+    "CronWarning",
+    "__version__",
+    "scheduled_jobs",
+]

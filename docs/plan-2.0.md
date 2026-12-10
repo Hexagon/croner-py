@@ -6,8 +6,8 @@ meaning which runs a pattern schedules, does not change.
 
 Order of work:
 
-1. **1.3**: emit `DeprecationWarning` for everything removed in 2.0 that has a replacement, so users
-   see what to change while their code still works.
+1. **1.3** (done): emit `DeprecationWarning` for everything removed in 2.0 that has a replacement, so
+   users see what to change while their code still works.
 2. **2.0**: the removals and breaking changes below, in one release.
 3. Scheduler and asyncio work can land in any 1.x release, it does not depend on 2.0.
 
@@ -45,8 +45,8 @@ These change a type or a return value, so 1.3 can only document them.
   text. For one-off jobs `job.pattern` is a placeholder `* * * * *` today. In 2.0 it becomes `None`
   for one-off jobs, and `get_pattern()` is removed.
 - **Parameter names**: `next_runs(n, start)` and `previous_runs(n, reference)` name the same thing
-  differently. Use `start` in both. 1.3 can accept `reference` as a keyword with a warning, so only
-  the removal breaks.
+  differently. Use `start` in both. 1.3 accepts `start` in `previous_runs()`, and `reference` as a
+  keyword with a warning, so only the removal breaks.
 
 ## Kept as they are
 
@@ -80,9 +80,9 @@ can't share objects bound to the application's loop.
 
 - `async for run in job.aiter()`: waits for each run with `asyncio.sleep()`, in the caller's loop.
   Covers most asyncio use without a scheduler thread.
-- A job created while an event loop is running, with a coroutine function, schedules each run with
-  `loop.call_soon_threadsafe()` on that loop instead of `asyncio.run()` in a thread. Opt in with an
-  option (for example `loop=`) first, and make it the default in 2.0 if it works out.
+- Coroutine functions on the application's loop: 1.3 has the opt-in `loop=` option, which runs each
+  run with `asyncio.run_coroutine_threadsafe()` on that loop, waited for by the worker thread. If it
+  works out, 2.0 can use the running loop by default for a job created while a loop is running.
 
 ## Proposals (not decided)
 
@@ -103,22 +103,31 @@ Python has it.
 
 ## Where croner-rust and croner (JS) disagree
 
-Checked against croner-rust 5.0.1 (main, 2026-11-26) and croner (JS) 11.0.1 (dev, 2026-11-24).
+Checked against croner-rust 5.0.1 (main, 2026-11-26) and croner (JS) 11.2.0-dev.0 (dev, 2026-12-10).
 In each item, croner-py has the behavior described first, from the implementation in parentheses.
 Issues are filed upstream for the other one:
 
 - **A fixed-time job in a DST gap that ends on the next day** runs at the end of the gap when that day
   matches the date fields (croner-rust). croner (JS) only runs it on the same day.
-- **Day-of-week ranges that wrap with `alternative_weekdays`** (`SAT-SUN`, `FRI-MON`, `7-1`) wrap
-  around the week, as in Quartz (croner-rust). croner (JS) rejects them.
-- **`LW` in a day-of-month list** (`L,LW`, `1W,15W,LW`) is accepted (croner-rust). croner (JS) rejects it.
 - **Names that do not stand alone** (`SUN6`, `JANFEB`, `*/FRI`) are rejected (croner (JS)). croner-rust
   still reads them as numbers (`6`, `12`, `*/5`).
 - **`fixed_time_rule="all"`** exists in croner-rust and croner-py, not in croner (JS).
 
+croner (JS) 11.1 accepts wrapping day-of-week ranges with `alternative_weekdays` and `LW` in a
+day-of-month list, as croner-rust and croner-py do.
+
+## Where croner-py differs from both
+
+- **`day_offset` moves runs by calendar days**, to the same wall clock time, and the DST rules apply on
+  the day of the run (since 1.3). croner (JS) adds `dayOffset` days of 24 hours, so across a DST change
+  its runs are an hour off, and a spring-forward day can get two runs and the next none. croner-rust
+  has no such option. To be reported upstream.
+- **Scheduling a function on a job that never runs warns** with `CronWarning` (since 1.3). croner (JS)
+  schedules it silently.
+
 ## Release checklist
 
-- [ ] 1.3: deprecation warnings, tests that they are emitted, CHANGELOG, README marks the old names.
+- [x] 1.3: deprecation warnings, tests that they are emitted, CHANGELOG, README marks the old names.
 - [ ] 2.0: removals, `scheduled_jobs` mapping, `pause()` / `resume()` return values, one-off
       `job.pattern`, Python 3.10+.
 - [ ] Migration section in the CHANGELOG, with the table above.

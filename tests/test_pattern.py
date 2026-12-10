@@ -293,6 +293,17 @@ def test_match():
         ("0 0 * * MON#2", "At 00:00, on the 2nd Monday of the month."),
         ("0 0 1 * +MON", "At 00:00, on day 1 (if it is also Monday)."),
         ("0 0 1 * MON", "At 00:00, on day 1 or Monday."),
+        # AND with several weekdays: a day is only one of them
+        ("0 0 1 * +MON,FRI", "At 00:00, on day 1 (if it is also one of: Monday and Friday)."),
+        (
+            "0 0 1 * +MON-FRI",
+            "At 00:00, on day 1 (if it is also one of: Monday, Tuesday, Wednesday, Thursday, and Friday).",
+        ),
+        # OR with several days on either side: "and on", not "or"
+        ("0 0 1 * MON,FRI", "At 00:00, on day 1, and on Monday and Friday."),
+        ("0 0 1,15 * MON", "At 00:00, on day 1 and 15, and on Monday."),
+        ("0 0 1 * MON#2,FRI#2", "At 00:00, on day 1, and on the 2nd Monday and Friday of the month."),
+        ("0 0 L * FRI", "At 00:00, on the last day of the month or Friday."),
         ("0 0 LW * *", "At 00:00, on the last weekday of the month."),
         # "every N" only for the values of */N, as in croner-rust
         ("0-10/2 * * * *", "At minute 0, 2, 4, 6, 8, and 10 past every hour."),
@@ -462,3 +473,113 @@ def test_fixed_time_rule_is_validated():
     with pytest.raises(CronError, match="fixed_time_rule"):
         Cron("* * * * *", fixed_time_rule="vixie")
     assert FIXED_TIME_RULES == ("single-value", "no-wildcard", "all")
+
+
+# ------------------------------------------------- first list item wildcard (OCPS 1.0 6.1)
+
+
+def test_day_field_with_wildcard_first_is_unrestricted():
+    ref = "2026-12-01T00:00:00Z"
+    mondays = ["2026-12-07 12:00:00", "2026-12-14 12:00:00", "2026-12-21 12:00:00"]
+    firsts = ["2026-12-01 12:00:00", "2027-01-01 12:00:00", "2027-02-01 12:00:00"]
+    every_day = ["2026-12-01 12:00:00", "2026-12-02 12:00:00", "2026-12-03 12:00:00"]
+    # Only day-of-week restricts the days
+    assert runs("0 12 *,1 * MON", ref=ref) == mondays
+    assert runs("0 12 ?,1 * MON", ref=ref) == mondays
+    # Only day-of-month restricts the days
+    assert runs("0 12 1 * *,MON", ref=ref) == firsts
+    # A wildcard later in the list leaves the field restricted, so OR applies
+    assert runs("0 12 1,* * MON", ref=ref) == every_day
+    assert runs("0 12 L,* * MON", ref=ref) == every_day
+    assert runs("0 12 1 * MON,*", ref=ref) == every_day
+
+
+# ------------------------------------------------------ stepped range bounds
+
+
+@pytest.mark.parametrize(
+    "pattern,options",
+    [
+        ("50-99/55 * * * *", {}),
+        ("1-60/60 * * * *", {}),
+        ("50-99/55 * * * * *", {}),
+        ("0 20-35/20 * * *", {}),
+        ("0 1-24/24 * * *", {}),
+        ("0 0 25-40/20 * *", {}),
+        ("0 0 2-32/31 * *", {}),
+        ("0 0 1 10-15/10 *", {}),
+        ("0 0 1 2-13/12 *", {}),
+        ("0 0 * * 5-9/5", {}),
+        ("0 0 0 1 1 * 9999-10005/10", {}),
+        ("0 0 * * 7-8/2", {"alternative_weekdays": True}),
+    ],
+)
+def test_stepped_range_upper_bound_is_checked(pattern, options):
+    with pytest.raises(CronError, match="Invalid value"):
+        CronPattern(pattern, **options)
+
+
+def test_stepped_range_valid_bounds_still_work():
+    assert runs("0 0 * * 5-7/3", n=2) == ["2024-01-05 00:00:00", "2024-01-12 00:00:00"]
+    assert runs("0 0 * * SAT-SUN/2", n=1, alternative_weekdays=True) == ["2024-01-06 00:00:00"]
+
+
+# ------------------------------------------------------------ error messages
+
+
+@pytest.mark.parametrize(
+    "pattern,options,message,field,value",
+    [
+        ("* * 32 * *", {}, "Invalid value for day: 32 (supported range: 1-31)", "day", "32"),
+        ("* * 0 * *", {}, "Invalid value for day: 0 (supported range: 1-31)", "day", "0"),
+        ("* * 1-32 * *", {}, "Invalid value for day: 32 (supported range: 1-31)", "day", "1-32"),
+        ("* * 5,32 * *", {}, "Invalid value for day: 32 (supported range: 1-31)", "day", "5,32"),
+        ("* * 32W * *", {}, "Invalid value for day: 32W (supported range: 1-31)", "day", "32W"),
+        ("* * 0W * *", {}, "Invalid value for day: 0W (supported range: 1-31)", "day", "0W"),
+        ("* * W * *", {}, "day is not a number: 'W'", "day", "W"),
+        ("* * * 13 *", {}, "Invalid value for month: 13 (supported range: 1-12)", "month", "13"),
+        ("* * * 0 *", {}, "Invalid value for month: 0 (supported range: 1-12)", "month", "0"),
+        ("60 * * * *", {}, "Invalid value for minute: 60 (supported range: 0-59)", "minute", "60"),
+        ("0 0 24 * * *", {}, "Invalid value for hour: 24 (supported range: 0-23)", "hour", "24"),
+        ("* * * * 8", {}, "Invalid value for day_of_week: 8 (supported range: 0-7)", "day_of_week", "8"),
+        (
+            "* * * * 8",
+            {"alternative_weekdays": True},
+            "Invalid value for day_of_week: 8 (supported range: 1-7)",
+            "day_of_week",
+            "8",
+        ),
+        (
+            "0 0 0 1 1 * 10000",
+            {},
+            "Invalid value for year: 10000 (supported range: 1-9999)",
+            "year",
+            "10000",
+        ),
+        ("* * 5L * *", {}, "L and LW have to be values of their own", "day", "5L"),
+        ("* * * JANX *", {}, "has to stand alone", "month", "JANX"),
+        ("* * * * +", {}, "cannot be empty after '+'", "day_of_week", "+"),
+        ("* * * * x", {}, "illegal characters", "day_of_week", "x"),
+        ("* * ? * 5#6", {}, "nth weekday out of range", "day_of_week", "5#6"),
+    ],
+)
+def test_errors_name_the_field_and_value_as_written(pattern, options, message, field, value):
+    with pytest.raises(CronError) as info:
+        CronPattern(pattern, **options)
+    assert message in str(info.value)
+    assert info.value.field == field
+    assert info.value.value == value
+
+
+@pytest.mark.parametrize("pattern", ["* * * *", "@reboot", "* * * * * * * *"])
+def test_errors_about_the_whole_pattern_have_no_field(pattern):
+    with pytest.raises(CronError) as info:
+        CronPattern(pattern)
+    assert info.value.field is None
+    assert info.value.value is None
+
+
+def test_describe_and_with_several_nth_weekdays():
+    assert Cron("0 0 1 * MON#2,FRI#2", dom_and_dow=True).describe() == (
+        "At 00:00, on day 1 (if it is also one of: the 2nd Monday and Friday of the month)."
+    )

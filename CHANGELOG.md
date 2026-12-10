@@ -2,6 +2,82 @@
 
 ## Unreleased
 
+## 1.3.0
+
+Brings croner-py up to date with croner (JS) 11.2.0-dev.0 (dev, 2026-12-10), fixes the open croner-py
+issues, and starts the deprecations planned for 2.0.
+
+### Added
+
+- `Cron.validate(pattern, **options)` checks a pattern and options without creating a job, as in croner
+  (JS). It returns a `CronValidation`, which is true when they are valid, and otherwise holds the
+  message `Cron()` raises and, for an error about one field, the field and its value as written. It
+  ignores `name`, leaves `scheduled_jobs` alone and never raises `CronError`.
+- `CronError` has `field` and `value`: for an error about one field of a pattern, the field
+  (`"day"`, `"day_of_week"`, ...) and that field as written. `None` otherwise.
+- `loop` option: run coroutine functions on the given `asyncio` event loop, such as the application's,
+  instead of a new loop for each run, so they can use what is bound to it. The worker thread waits for
+  the run, so `protect`, `catch` and `is_busy()` follow it. (#8)
+- Scheduling a function on a job that never runs, such as `0 0 31 2 *`, a one-off date in the past or
+  a `stop_at` that has passed, warns with `CronWarning`, a `RuntimeWarning`. (#9)
+- `previous_runs()` takes `start`, as `next_runs()` does.
+
+### Changed
+
+- `day_offset` moves runs by calendar days, to the same wall clock time, and the DST rules apply on the
+  day of the run. It moved them by 24 hours, so across a DST change runs were an hour off, and a
+  spring-forward day got two runs and the next day none: `0 0 * * *` in `Europe/Stockholm` with
+  `day_offset=-1` ran at 23:00 on 2025-03-29 instead of 00:00 on 2025-03-30. croner (JS) still adds
+  24 hours. (#6)
+- A scheduled job that has no runs left (a one-off job that has run, `max_runs` used up or `stop_at`
+  passed) is stopped: `is_stopped()` is true, and a named job is removed from `scheduled_jobs`, so its
+  name can be used again. As in croner (JS).
+- Error messages show the value as written and the supported range: `0 0 32 * *` gives
+  `Invalid value for day: 32 (supported range: 1-31)`. Day and month values were off by one
+  (`day: 31`), and `32W` was reported as `nearest_weekdays: 31`. (#5)
+- `describe()` says "and on" when day-of-month and day-of-week are combined with OR and either names
+  several days: `0 0 1 * MON,FRI` is "At 00:00, on day 1, and on Monday and Friday." It was "on day 1
+  or Monday and Friday". With AND, several weekdays get "if it is also one of:", as `0 0 1 * +MON,FRI`
+  had "(if it is also Monday and Friday)". As in croner (JS).
+
+### Fixed
+
+- A day field whose first list item is `*` is unrestricted, as OCPS 1.0 section 6.1 says, so
+  `0 12 *,1 * MON` runs on Mondays only and `0 12 1 * *,MON` on the 1st only. Both ran every day.
+  `1,*` and `L,*` stay restricted. As in croner (JS).
+- A stepped range raises `CronError` when its upper bound is out of range, also when the step skips
+  past it: `50-99/55 * * * *`, `0 0 25-40/20 * *` and `0 0 * * 5-9/5` were accepted. As in croner (JS).
+- `interval` with a `start_at` in the past no longer skips the next run when the match after the
+  interval is still ahead: `0 0 0 * * *` with `interval=3600` gave the midnight after next.
+- `interval` with a `start_at` in the future runs at the first match from `start_at` on. The first run
+  was `start_at` itself, even when the pattern does not match it. With a `start_at` in the past, the
+  runs are also counted from the first match, not from `start_at`. As in croner (JS).
+- `interval` with a `start_at` in the past continues from the last run found instead of walking every
+  run since `start_at` on each call. With a 30 day old `start_at` and a 2 second interval, each
+  `next_run()` and each scheduled run took about 0.6 seconds. As in croner (JS).
+- `is_busy()` and `protect` count the runs in progress. A run that ended cleared them while another run,
+  started with `trigger()` or without `protect`, was still going, so `protect` let a scheduled run start
+  during it. As in croner (JS).
+- Calling `schedule()` again, or from the function itself, replaces the timer instead of adding one, so
+  the job no longer runs several times per match. As in croner (JS).
+
+### Deprecated
+
+These warn with `DeprecationWarning` and are removed in 2.0, see `docs/plan-2.0.md`:
+
+- `ms_to_next()`: use `time_to_next()`.
+- `get_once()`: use the `once` property.
+- The `unref` option and attribute: use `daemon`.
+- The `kill` option: call `stop()`.
+- `max_runs=float("inf")`: use `max_runs=None`.
+- `previous_runs(n, reference=...)`: use `start`.
+- `legacy_mode` already warned.
+
+### Tools
+
+- `tools/compare_with_js.py` reports separately where croner-py and croner (JS) differ only by
+  `day_offset` in calendar days across a DST change.
+
 ## 1.2.1
 
 - `describe()` keeps the bounds of a stepped year range: `2025-2030/2` is described as

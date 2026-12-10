@@ -92,7 +92,7 @@ def test_search_inside_repeated_hour_stays_on_its_pass():
         "2025-11-02T05:40:00Z",
         "2025-11-02T05:20:00Z",
     ]
-    assert job.ms_to_next("2025-11-02T06:10:00Z") == job.ms_to_next(utc("2025-11-02T06:10:00Z"))
+    assert job.time_to_next("2025-11-02T06:10:00Z") == job.time_to_next(utc("2025-11-02T06:10:00Z"))
 
 
 def test_fixed_time_in_gap_runs_at_end_of_gap():
@@ -357,3 +357,73 @@ def test_readme_daily_interval_after_spring_forward():
     guard = Cron("0 0 * * *", timezone="Europe/Stockholm", interval=timedelta(hours=23))
     assert [d.day for d in strict.next_runs(3, start)] == [30, 1, 2]
     assert [d.day for d in guard.next_runs(3, start)] == [30, 31, 1]
+
+
+# ------------------------------------------------- day_offset counts calendar days
+
+
+def local(dates, zone):
+    return [d.astimezone(ZoneInfo(zone)).isoformat() for d in dates]
+
+
+def test_day_offset_keeps_the_wall_clock_time_across_dst():
+    job = Cron("0 0 * * *", timezone="Europe/Stockholm", day_offset=-1)
+    assert local(job.next_runs(3, "2025-03-28T12:00"), "Europe/Stockholm") == [
+        "2025-03-29T00:00:00+01:00",
+        "2025-03-30T00:00:00+01:00",
+        "2025-03-31T00:00:00+02:00",
+    ]
+    assert local(job.next_runs(1, "2025-10-25T12:00"), "Europe/Stockholm") == ["2025-10-26T00:00:00+02:00"]
+    assert local(job.previous_runs(2, "2025-03-31T12:00"), "Europe/Stockholm") == [
+        "2025-03-31T00:00:00+02:00",
+        "2025-03-30T00:00:00+01:00",
+    ]
+    job = Cron("0 0 * * *", timezone="Europe/Stockholm", day_offset=2)
+    assert local(job.next_runs(3, "2025-10-24T12:00"), "Europe/Stockholm") == [
+        "2025-10-25T00:00:00+02:00",
+        "2025-10-26T00:00:00+02:00",
+        "2025-10-27T00:00:00+01:00",
+    ]
+
+
+def test_day_offset_applies_dst_rules_on_the_day_it_runs():
+    # A fixed-time job in a gap runs at the end of the gap; its match is on the day after
+    job = Cron("30 2 * * *", timezone="Europe/Stockholm", day_offset=-1)
+    assert local(job.next_runs(3, "2025-03-28T12:00"), "Europe/Stockholm") == [
+        "2025-03-29T02:30:00+01:00",
+        "2025-03-30T03:00:00+02:00",
+        "2025-03-31T02:30:00+02:00",
+    ]
+    # An interval job skips the times in the gap
+    job = Cron("*/30 2 * * *", timezone="Europe/Stockholm", day_offset=-1)
+    assert local(job.next_runs(4, "2025-03-28T12:00"), "Europe/Stockholm") == [
+        "2025-03-29T02:00:00+01:00",
+        "2025-03-29T02:30:00+01:00",
+        "2025-03-31T02:00:00+02:00",
+        "2025-03-31T02:30:00+02:00",
+    ]
+    # A fixed-time job runs once in a repeated hour
+    job = Cron("30 2 * * *", timezone="Europe/Stockholm", day_offset=1)
+    assert local(job.next_runs(2, "2025-10-25T12:00"), "Europe/Stockholm") == [
+        "2025-10-26T02:30:00+02:00",
+        "2025-10-27T02:30:00+01:00",
+    ]
+
+
+def test_day_offset_with_start_at_and_stop_at_refers_to_the_runs():
+    job = Cron(
+        "0 0 * * *",
+        timezone="Europe/Stockholm",
+        day_offset=-1,
+        start_at="2025-03-30T00:00",
+        stop_at="2025-04-01T00:00",
+    )
+    assert local(job.next_runs(5, "2025-03-28T12:00"), "Europe/Stockholm") == [
+        "2025-03-30T00:00:00+01:00",
+        "2025-03-31T00:00:00+02:00",
+    ]
+
+
+def test_day_offset_on_a_one_off_job():
+    job = Cron("2025-03-31T00:00:00", timezone="Europe/Stockholm", day_offset=-1)
+    assert local(job.next_runs(1, "2025-03-28T12:00"), "Europe/Stockholm") == ["2025-03-30T00:00:00+01:00"]

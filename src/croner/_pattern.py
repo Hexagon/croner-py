@@ -7,7 +7,8 @@ following the Open Cron Pattern Standard (OCPS) 1.0 - 1.4.
 from __future__ import annotations
 
 import re
-from collections.abc import MutableSequence, Sequence
+from collections.abc import Iterator, MutableSequence, Sequence
+from contextlib import contextmanager
 from functools import partial
 from typing import Any, Optional, Union
 
@@ -112,6 +113,11 @@ _NAME_AFTER = re.compile(r"[a-km-z\d]", re.IGNORECASE)
 _ENDS_WITH_SUN = re.compile(r"(^|[^a-z\d])sun$", re.IGNORECASE)
 
 _Nth = Union[int, str, None]
+
+#: The fields in pattern order, after a missing second and year are filled in.
+FIELDS = ("second", "minute", "hour", "day", "month", "day_of_week", "year")
+
+
 
 
 def _int(value: str, what: str, conf: str) -> int:
@@ -228,41 +234,61 @@ class CronPattern:
         if len(parts) == 6:
             parts.append("*")
 
+        # The fields as written, so that an error about one field can name it and show its value
+        written = parts.copy()
+
+        @contextmanager
+        def in_field(index: int) -> Iterator[None]:
+            try:
+                yield
+            except CronError as e:
+                if e.field is None:
+                    e.field = FIELDS[index]
+                    e.value = written[index]
+                raise
+
         # OCPS 1.4: '?' is an alias for '*'
         parts = [p.replace("?", "*") for p in parts]
+
+        # A day field is unrestricted when its first list item is a wildcard, so "*,15" counts
+        # as "*" when combining day-of-month and day-of-week (OCPS 1.0 section 6.1). Read it
+        # before L and LW are taken out of the list, so that "L,*" stays restricted.
+        self.star_dom = parts[3].split(",")[0] == "*"
 
         # L and LW in day-of-month are values of their own: "L", "LW", "15,L" or "L,LW"
         if "L" in parts[3].upper():
             items = parts[3].split(",")
             if any(item == "" or (item.upper() not in ("L", "LW") and "L" in item.upper()) for item in items):
-                raise CronError(
-                    f"Syntax error, L and LW have to be values of their own in day-of-month ('{parts[3]}')."
-                )
+                with in_field(3):
+                    raise CronError(
+                        f"Syntax error, L and LW have to be values of their own in day-of-month ('{parts[3]}')."
+                    )
             self.last_day_of_month = any(item.upper() == "L" for item in items)
             self.last_weekday = any(item.upper() == "LW" for item in items)
             parts[3] = ",".join(item for item in items if item.upper() not in ("L", "LW"))
 
-        if parts[3] == "*":
-            self.star_dom = True
         if parts[6] == "*":
             self.star_year = True
 
         if len(parts[4]) >= 3:
-            parts[4] = self._replace_alpha(parts[4], _MONTH_NAMES)
+            with in_field(4):
+                parts[4] = self._replace_alpha(parts[4], _MONTH_NAMES)
         if len(parts[5]) >= 3:
-            parts[5] = self._replace_alpha(
-                parts[5], _DAY_NAMES_QUARTZ if self.alternative_weekdays else _DAY_NAMES
-            )
+            with in_field(5):
+                parts[5] = self._replace_alpha(
+                    parts[5], _DAY_NAMES_QUARTZ if self.alternative_weekdays else _DAY_NAMES
+                )
 
         # OCPS 1.4: '+' prefix in day-of-week for explicit AND logic
         if parts[5].startswith("+"):
             self.use_and_logic = True
             parts[5] = parts[5][1:]
             if parts[5] == "":
-                raise CronError("Day-of-week field cannot be empty after '+' modifier.")
+                with in_field(5):
+                    raise CronError("Day-of-week field cannot be empty after '+' modifier.")
 
-        if parts[5] == "*":
-            self.star_dow = True
+        # The first list item decides, as for day-of-month
+        self.star_dow = parts[5].split(",")[0] == "*"
 
         if self.mode == "5-part":
             parts[0] = "0"
@@ -272,17 +298,15 @@ class CronPattern:
         if parts[6] == "*":
             self.star_year = True
 
-        self._throw_at_illegal_characters(parts)
-
-        self._part_to_array("second", parts[0], 0, 1)
-        self._part_to_array("minute", parts[1], 0, 1)
-        self._part_to_array("hour", parts[2], 0, 1)
-        self._part_to_array("day", parts[3], -1, 1)
-        self._part_to_array("month", parts[4], -1, 1)
-        self._part_to_array(
-            "day_of_week", parts[5], -1 if self.alternative_weekdays else 0, ANY_OCCURRENCE
-        )
-        self._part_to_array("year", parts[6], 0, 1)
+        offsets = (0, 0, 0, -1, -1, -1 if self.alternative_weekdays else 0, 0)
+        for index, part in enumerate(parts):
+            with in_field(index):
+                self._throw_at_illegal_characters(index, part)
+        for index, (kind, part) in enumerate(zip(FIELDS, parts)):
+            with in_field(index):
+                self._part_to_array(
+                    kind, part, offsets[index], ANY_OCCURRENCE if kind == "day_of_week" else 1
+                )
 
         single_value = self.fixed_time_rule == "single-value"
 
@@ -333,13 +357,11 @@ class CronPattern:
         elif conf != "":
             self._handle_number(conf, kind, offset, default)
 
-    def _throw_at_illegal_characters(self, parts: list[str]) -> None:
-        for i, part in enumerate(parts):
-            regex = _ILLEGAL_DOM if i == 3 else _ILLEGAL_DOW if i == 5 else _ILLEGAL
-            if regex.search(part):
-                raise CronError(
-                    f"configuration entry {i} ({part}) contains illegal characters."
-                )
+    @staticmethod
+    def _throw_at_illegal_characters(i: int, part: str) -> None:
+        regex = _ILLEGAL_DOM if i == 3 else _ILLEGAL_DOW if i == 5 else _ILLEGAL
+        if regex.search(part):
+            raise CronError(f"configuration entry {i} ({part}) contains illegal characters.")
 
     def _extract_nth(self, conf: str, kind: str) -> tuple[str, _Nth]:
         rest = conf
@@ -372,20 +394,34 @@ class CronPattern:
                 raise CronError(f"Invalid nearest weekday value: '{conf}'")
             kind = "nearest_weekdays"
             rest = rest[:-1]
-        index = _int(rest, kind, conf) + offset
+        index = _int(rest, "day" if kind == "nearest_weekdays" else kind, conf) + offset
         self._set_part(kind, index, nth if nth is not None else default)
 
-    def _set_part(self, kind: str, index: int, value: _Nth) -> None:
+    def _written(self, kind: str, index: int) -> str:
+        """Field name and value of an index as written in the pattern, for an error message.
+
+        Day of month and month count from 1 in a pattern, and so do weekdays with
+        Quartz-style weekdays.
+        """
+        if kind in ("day", "month"):
+            return f"{kind}: {index + 1}"
+        if kind == "nearest_weekdays":
+            return f"day: {index + 1}W"
+        if kind == "day_of_week" and self.alternative_weekdays:
+            return f"{kind}: {index + 1}"
+        return f"{kind}: {index}"
+
+    def _check_index(self, kind: str, index: int) -> int:
+        """Raise if ``index`` is out of range for ``kind``, and return it normalized
+        (day-of-week 7 is Sunday, 0, unless with Quartz-style weekdays)."""
         if kind == "day_of_week":
             # Sunday is both 0 and 7. Not with Quartz-style weekdays, where 7 is Saturday
             # and index 7 comes from an 8.
             if index == 7 and not self.alternative_weekdays:
                 index = 0
             if index < 0 or index > 6:
-                written = index + 1 if self.alternative_weekdays else index
-                raise CronError(f"invalid value for day_of_week: {written}")
-            self._set_nth_weekday_of_month(index, value)
-            return
+                raise self._out_of_range(kind, index)
+            return index
 
         if kind in ("second", "minute"):
             valid = 0 <= index < 60
@@ -396,15 +432,35 @@ class CronPattern:
         elif kind == "month":
             valid = 0 <= index < 12
         elif kind == "year":
-            if not 1 <= index < 10000:
-                raise CronError(
-                    f"Invalid value for year: {index} (supported range: 1-9999)"
-                )
-            valid = True
+            valid = 1 <= index < 10000
         else:  # pragma: no cover - internal
             raise CronError(f"Invalid part specified: {kind}")
         if not valid:
-            raise CronError(f"Invalid value for {kind}: {index}")
+            raise self._out_of_range(kind, index)
+        return index
+
+    def _out_of_range(self, kind: str, index: int) -> CronError:
+        if kind == "day_of_week":
+            supported = "1-7" if self.alternative_weekdays else "0-7"
+        else:
+            supported = {
+                "second": "0-59",
+                "minute": "0-59",
+                "hour": "0-23",
+                "day": "1-31",
+                "nearest_weekdays": "1-31",
+                "month": "1-12",
+                "year": "1-9999",
+            }[kind]
+        return CronError(
+            f"Invalid value for {self._written(kind, index)} (supported range: {supported})"
+        )
+
+    def _set_part(self, kind: str, index: int, value: _Nth) -> None:
+        index = self._check_index(kind, index)
+        if kind == "day_of_week":
+            self._set_nth_weekday_of_month(index, value)
+            return
         if not isinstance(value, int):  # pragma: no cover - only day_of_week takes # and L
             raise CronError(f"Invalid value for {kind}: {value}")
         self._table(kind)[index] = value
@@ -437,6 +493,9 @@ class CronPattern:
             self._set_wrapped_range(lower, upper, steps, nth if nth is not None else default)
             return
         self._validate_range(lower, upper, steps, kind, conf)
+        # Check both bounds, since the steps can skip past an upper bound out of range
+        self._check_index(kind, lower)
+        self._check_index(kind, upper)
         self.steps[kind] = steps
         for i in range(lower, upper + 1, steps):
             self._set_part(kind, i, nth if nth is not None else default)

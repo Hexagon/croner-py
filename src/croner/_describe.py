@@ -201,10 +201,21 @@ def _describe_day(p: CronPattern, dom_and_dow: bool) -> str:
         return f"on {dow}"
     if not dom:
         return f"on {dow}"
+    # One part can name several weekdays, "Monday and Friday", and a day is only one of them
+    several_dow = len(dow_parts) > 1 or sum(1 for v in p.day_of_week if v) > 1
     if p.use_and_logic or dom_and_dow:
-        if len(dow_parts) > 1:
+        if several_dow:
             return f"on {dom} (if it is also one of: {dow})"
         return f"on {dom} (if it is also {dow})"
+    dom_count = (
+        sum(1 for v in p.day if v)
+        + sum(1 for v in p.nearest_weekdays if v)
+        + p.last_day_of_month
+        + p.last_weekday
+    )
+    if dom_count > 1 or several_dow:
+        # "on day 1 or Monday and Friday" would read as if both days were needed
+        return f"on {dom}, and on {dow}"
     return f"on {dom} or {dow}"
 
 
