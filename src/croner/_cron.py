@@ -364,8 +364,11 @@ class Cron:
 
         >>> bool(Cron.validate("0 0 * * MON-FRI"))
         True
-        >>> Cron.validate("0 0 32 * *")
-        CronValidation(valid=False, message='Invalid value for day: 32 (supported range: 1-31)', field='day', value='32')
+        >>> result = Cron.validate("0 0 32 * *")
+        >>> bool(result), result.field, result.value
+        (False, 'day', '32')
+        >>> result.message
+        'Invalid value for day: 32 (supported range: 1-31)'
         """
         options.pop("name", None)
         options.pop("fn", None)
