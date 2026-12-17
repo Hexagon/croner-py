@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+- Parsing is about 4x faster (about 25x for year steps such as `*/2`): wildcards and `*/step` fill the
+  field tables with slice assignment instead of a Python loop over the 10000-entry year table. The
+  parsed tables are unchanged.
+
 ## 1.4.0
 
 Brings croner-py up to date with croner (JS) 11.2.0: fixes the scheduler for skipped runs and intervals
