@@ -195,7 +195,7 @@ and compare correctly as instants.
 | allow_past           | False   | bool                | Let a one-off job dated in the past run immediately. Otherwise only one dated within the last second does. |
 | day_offset           | 0       | int                 | Shift every run by a number of calendar days, to the same wall clock time, e.g. `-1` for the day before each match. The DST rules apply on the day of the run. All methods except `match()`, and `start_at` / `stop_at`, refer to the shifted time. |
 | mode                 | "auto"  | str                 | How many fields the pattern has: `"auto"`, `"5-part"`, `"6-part"`, `"7-part"`, `"5-or-6-parts"` or `"6-or-7-parts"`. |
-| sloppy_ranges        | False   | bool                | Accept non-standard steps, like `/10`, `5/5` or `30/30`. By default only `*/step` and `min-max/step` are allowed. |
+| sloppy_ranges        | False   | bool                | Accept non-standard steps, like `/10`, `5/5` or `30/30` (from 30 to the end of the field). The start must be in the field. By default only `*/step` and `min-max/step` are allowed. |
 | fixed_time_rule      | "single-value" | str          | Which jobs are fixed-time jobs in DST handling: `"single-value"`, `"no-wildcard"` or `"all"`. See DST below. |
 | loop                 | None    | asyncio event loop  | Run coroutine functions on this loop, see above. |
 

@@ -471,10 +471,11 @@ class CronPattern:
         if steps is not None:
             if steps == 0:
                 raise CronError("Syntax error, illegal stepping: 0")
-            if steps > self._size(kind):
+            # Year 0 does not exist, so a year step can be at most the last year (9999)
+            max_steps = self._size(kind) - 1 if kind == "year" else self._size(kind)
+            if steps > max_steps:
                 raise CronError(
-                    "Syntax error, steps cannot be greater than maximum value of part "
-                    f"({self._size(kind)})"
+                    f"Syntax error, steps cannot be greater than maximum value of part ({max_steps})"
                 )
 
     def _handle_range_with_stepping(self, conf: str, kind: str, offset: int, default: int) -> None:
@@ -563,6 +564,14 @@ class CronPattern:
         steps = _int(split[1], "stepping", conf)
         self._validate_range(0, self._size(kind) - 1, steps, kind, conf)
         self.steps[kind] = steps
+
+        if split[0] != "*":
+            # A start outside the field is an error, as any out-of-range value (OCPS 1.0)
+            if kind == "day_of_week" and start == 7 and not self.alternative_weekdays:
+                # 7/n is 7-7/n, Sunday only, as in croner-rust and croner-dotnet
+                self._set_part(kind, 0, nth if nth is not None else default)
+                return
+            self._check_index(kind, start)
 
         for i in range(start, self._size(kind), steps):
             if kind == "year" and i == 0:

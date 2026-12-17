@@ -493,7 +493,7 @@ class Cron:
 
     # ============================================================ scheduling
 
-    def _schedule(self, now: Optional[datetime] = None) -> None:
+    def _schedule(self, now: Optional[datetime] = None, pending: Optional[datetime] = None) -> None:
         with self._lock:
             if self._kill:
                 return
@@ -502,29 +502,42 @@ class Cron:
                 self._timer.cancel()
                 self._timer = None
             current = now or _now()
-            nxt = self._next_target(None, current)
-            if nxt is None:
-                # No runs left: a scheduled job is done, as if stopped
-                if self.fn is not None:
-                    self.stop()
-                return
-            wait = (nxt - current).total_seconds()
 
-            # If the clock has stepped back past the current run, search from now
+            # The run counted from the previous run. If the clock has stepped back past the current
+            # run, search from now, so that target and wait agree.
             previous = self._current_run
             if previous is not None and previous > current:
                 previous = None
             target = self._next_target(previous, current)
-            if target is None:
+
+            # After a skipped run, keep its replacement across capped waits. Counting the interval
+            # again from each wakeup would keep pushing the replacement into the future.
+            if target is not None and target <= current and pending is not None and pending > current:
+                target = pending
+
+            # Without start_at, wait for the target while it is ahead: with interval, the next run
+            # counted from now moves forward on each early wakeup, so a wait capped at _MAX_DELAY
+            # would never reach a target further away. With start_at, the next run is on the
+            # start_at grid, which a late run does not move. A target that has passed, as when
+            # paused or blocked, waits for the next run from now.
+            if target is not None and self.start_at is None and target > current:
+                nxt: Optional[datetime] = target
+            else:
+                nxt = self._next_target(None, current)
+            if target is None or nxt is None:
+                # No runs left: a scheduled job is done, as if stopped
                 if self.fn is not None:
                     self.stop()
                 return
 
-            wait = min(wait, _MAX_DELAY)
+            wait = min((nxt - current).total_seconds(), _MAX_DELAY)
             if wait < 0:
                 wait = 1.0 if self._paused else 0.0
 
-            timer = threading.Timer(wait, self._check_trigger, args=(target,))
+            # A capped wakeup must respect both the next match and the minimum interval since the
+            # last run, which can end later if a start_at job ran late.
+            deadline = max(target, nxt)
+            timer = threading.Timer(wait, self._check_trigger, args=(deadline,))
             timer.daemon = self.daemon
             self._timer = timer
             timer.start()
@@ -546,7 +559,7 @@ class Cron:
                 worker.start()
             elif should_run and blocked and callable(self.protect):
                 threading.Thread(target=self._call_protect, daemon=self.daemon).start()
-            self._schedule(None if should_run else now)
+            self._schedule(None if should_run else now, target)
 
     def _call_protect(self) -> None:
         self.protect(self)  # type: ignore[operator]
@@ -708,7 +721,7 @@ class Cron:
             found: Optional[datetime] = once
             past = reference - once
             if (
-                (start_at is not None and once < start_at - self._start_at_rounding)
+                self._before_start_at(once, start_at)
                 or (
                     self._current_run is not None
                     and once <= self._current_run
@@ -732,6 +745,11 @@ class Cron:
             return None
         return found
 
+    def _before_start_at(self, once: datetime, start_at: Optional[datetime]) -> bool:
+        """Whether a one-off run is before ``start_at``. A one-off date is an exact instant, so it
+        is compared with ``start_at`` as given, before rounding to whole seconds."""
+        return start_at is not None and once < start_at - self._start_at_rounding
+
     def _previous(
         self,
         reference: Optional[datetime],
@@ -741,9 +759,10 @@ class Cron:
         ref = reference if reference is not None else _now()
         if stop_at is not None and ref > stop_at:
             ref = stop_at
+        # A one-off date before start_at never runs, see _next
         once = self._once_run()
         if once is not None:
-            return once if once < ref else None
+            return once if once < ref and not self._before_start_at(once, start_at) else None
         found = self._find_occurrence(ref, -1)
         if found is None or (start_at is not None and found < start_at):
             return None

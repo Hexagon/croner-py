@@ -583,3 +583,40 @@ def test_describe_and_with_several_nth_weekdays():
     assert Cron("0 0 1 * MON#2,FRI#2", dom_and_dow=True).describe() == (
         "At 00:00, on day 1 (if it is also one of: the 2nd Monday and Friday of the month)."
     )
+
+
+@pytest.mark.parametrize(
+    ("pattern", "options"),
+    [
+        ("60/5 * * * * *", {}),
+        ("60/5 * * * *", {}),
+        ("0 24/2 * * *", {}),
+        ("0 0 32/5 * *", {}),
+        ("0 0 1 13/2 *", {}),
+        ("0 0 * * 8/2", {}),
+        ("0 0 * * 8/2", {"alternative_weekdays": True}),
+        ("0 0 0 1 1 * 0/2", {}),
+        ("0 0 0 1 1 * 10000/2", {}),
+    ],
+)
+def test_sloppy_step_start_outside_the_field_raises(pattern, options):
+    # OCPS 1.0: every value must be in the field. These gave a field that never matches.
+    with pytest.raises(CronError):
+        Cron(pattern, sloppy_ranges=True, **options)
+    assert not Cron.validate(pattern, sloppy_ranges=True, **options)
+
+
+def test_sloppy_step_from_sunday_as_7():
+    # 7/2 is 7-7/2: Sunday only, as in croner-rust and croner-dotnet
+    assert runs("0 0 * * 7/2", 2, sloppy_ranges=True) == ["2024-01-07 00:00:00", "2024-01-14 00:00:00"]
+    # With Quartz-style weekdays 7 is Saturday
+    assert runs("0 0 * * 7/2", 1, sloppy_ranges=True, alternative_weekdays=True) == ["2024-01-06 00:00:00"]
+
+
+def test_year_steps():
+    # OCPS 1.2 section 4.4: */2 is even years, and a step past the last year is an error
+    assert runs("0 0 0 1 1 * */2", 2) == ["2026-01-01 00:00:00", "2028-01-01 00:00:00"]
+    assert runs("0 0 0 1 1 * */9999", 1) == ["9999-01-01 00:00:00"]
+    for pattern in ("*/10000", "1-9999/10000", "2000-2100/10000"):
+        with pytest.raises(CronError):
+            Cron(f"0 0 0 1 1 * {pattern}")

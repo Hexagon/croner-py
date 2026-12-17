@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+## 1.4.0
+
+Brings croner-py up to date with croner (JS) 11.2.0: fixes the scheduler for skipped runs and intervals
+over 30 seconds, and rejects out-of-range step starts as OCPS 1.0 requires. Some patterns that parsed
+before (`60/5` with `sloppy_ranges`, year steps past 9999) now raise `CronError`; they never matched
+anything, or not what they said.
+
+### Fixed
+
+- A job paused, or blocked by `protect`, over a scheduled run could run off-pattern when the next run
+  was more than 30 seconds away: `0 * * * * *` paused over a run also ran 30 seconds later. The timer
+  now checks against the later of the next run and the run counted from the previous one, and keeps the
+  replacement of a skipped run across capped waits. As in croner (JS) #513. (#17)
+- A scheduled job with an `interval` longer than 30 seconds and no `start_at` ran late, at the first
+  30-second timer wakeup after its run time: `interval=31` or `45` ran every 60 seconds and
+  `interval=75` every 90, while `next_runs()` showed the right times. The wait now counts from the
+  previous run. As in croner (JS) #510. (#18)
+- `previous_runs()` listed the date of a one-off job before `start_at`, although the job never runs and
+  `next_run()` returns `None` for it. Such a date is now left out. As in croner (JS). (#19)
+- With `sloppy_ranges`, a step whose start is outside the field (`60/5`, `0 24/2 * * *`, `0 0 * * 8/2`, a
+  year of `0/2`) gave a field that never matches, or skipped year 0, instead of an error, as OCPS 1.0 requires.
+  It now raises `CronError`. `7/2` in day-of-week is `7-7/2`, Sunday only, as in croner-rust and croner-dotnet; it
+  never ran. (#21)
+- A year step past the last year (`*/10000`, `1-9999/10000`) is now an error, with or without `sloppy_ranges`.
+  `*/10000` matched no year and a stepped range only its first year. As in croner (JS) #515. (#21)
+
 ## 1.3.0
 
 Brings croner-py up to date with croner (JS) 11.2.0-dev.0 (dev, 2026-12-10), fixes the open croner-py
