@@ -562,7 +562,20 @@ class CronPattern:
 
         steps = _int(split[1], "stepping", conf)
         self._validate_range(0, self._size(kind) - 1, steps, kind, conf)
+        # Year 0 does not exist, so a step past the last year matches no year
+        if kind == "year" and steps > self._size(kind) - 1:
+            raise CronError(
+                f"Syntax error, steps cannot be greater than maximum value of part ({self._size(kind) - 1})"
+            )
         self.steps[kind] = steps
+
+        if split[0] != "*":
+            # A start outside the field is an error, as any out-of-range value (OCPS 1.0)
+            if kind == "day_of_week" and start == 7 and not self.alternative_weekdays:
+                # 7/n is 7-7/n, Sunday only, as in croner-rust and croner-dotnet
+                self._set_part(kind, 0, nth if nth is not None else default)
+                return
+            self._check_index(kind, start)
 
         for i in range(start, self._size(kind), steps):
             if kind == "year" and i == 0:

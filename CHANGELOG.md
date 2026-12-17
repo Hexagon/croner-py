@@ -14,6 +14,10 @@
   previous run. As in croner (JS) #510. (#18)
 - `previous_runs()` listed the date of a one-off job before `start_at`, although the job never runs and
   `next_run()` returns `None` for it. Such a date is now left out. As in croner (JS). (#19)
+- With `sloppy_ranges`, a step whose start is outside the field (`60/5`, `0 24/2 * * *`, `0 0 * * 8/2`, a
+  year of `0/2`) gave a field that never matches, or skipped year 0, instead of an error, as OCPS 1.0 requires.
+  It now raises `CronError`. `7/2` in day-of-week is `7-7/2`, Sunday only, as in croner-rust and croner-dotnet; it
+  never ran. A wildcard year step past the last year (`*/10000`) raises instead of matching no year. (#21)
 
 ## 1.3.0
 
