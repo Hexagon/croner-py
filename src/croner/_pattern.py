@@ -340,8 +340,8 @@ class CronPattern:
             self.wildcards[kind] = True
             table = self._table(kind)
             start = 1 if kind == "year" else 0
-            for i in range(start, self._size(kind)):
-                table[i] = default
+            # Slice assignment: the year table has 10000 entries, a Python loop made parsing slow
+            table[start:] = [default] * (len(table) - start)
             return
 
         split = conf.split(",")
@@ -573,9 +573,14 @@ class CronPattern:
                 return
             self._check_index(kind, start)
 
+        if kind != "day_of_week":
+            # All indexes are in range here, so set them in one slice assignment (fast for years)
+            table = self._table(kind)
+            table[start::steps] = [default] * len(range(start, len(table), steps))
+            if kind == "year":
+                table[0] = 0  # There is no year 0
+            return
         for i in range(start, self._size(kind), steps):
-            if kind == "year" and i == 0:
-                continue  # There is no year 0
             self._set_part(kind, i, nth if nth is not None else default)
 
     @staticmethod

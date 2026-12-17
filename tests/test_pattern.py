@@ -620,3 +620,19 @@ def test_year_steps():
     for pattern in ("*/10000", "1-9999/10000", "2000-2100/10000"):
         with pytest.raises(CronError):
             Cron(f"0 0 0 1 1 * {pattern}")
+
+
+def test_wildcard_and_step_tables():
+    # Wildcards and */step fill the tables with slice assignment: same values as one by one
+    pattern = CronPattern("* * * * * * *")
+    assert pattern.year[0] == 0 and all(pattern.year[1:])
+    assert all(pattern.second) and all(pattern.day) and all(pattern.month)
+    pattern = CronPattern("*/7 */13 */5 */10 */5 * */3")
+    assert [i for i, v in enumerate(pattern.second) if v] == list(range(0, 60, 7))
+    assert [i for i, v in enumerate(pattern.minute) if v] == list(range(0, 60, 13))
+    assert [i for i, v in enumerate(pattern.hour) if v] == list(range(0, 24, 5))
+    assert [i for i, v in enumerate(pattern.day) if v] == [0, 10, 20, 30]  # days 1, 11, 21, 31
+    assert [i for i, v in enumerate(pattern.month) if v] == [0, 5, 10]  # Jan, Jun, Nov
+    assert [i for i, v in enumerate(pattern.year) if v] == list(range(3, 10000, 3))  # no year 0
+    pattern = CronPattern("0 0 0 1 1 * 5/1000", sloppy_ranges=True)
+    assert [i for i, v in enumerate(pattern.year) if v] == list(range(5, 10000, 1000))
