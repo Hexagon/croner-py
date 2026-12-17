@@ -2,8 +2,12 @@
 
 ## Unreleased
 
-Some patterns that parsed before now raise `CronError` (out-of-range sloppy starts, year steps past 9999), as
-OCPS 1.0 requires, so release this as a minor version.
+## 1.4.0
+
+Brings croner-py up to date with croner (JS) 11.2.0: fixes the scheduler for skipped runs and intervals
+over 30 seconds, and rejects out-of-range step starts as OCPS 1.0 requires. Some patterns that parsed
+before (`60/5` with `sloppy_ranges`, year steps past 9999) now raise `CronError`; they never matched
+anything, or not what they said.
 
 ### Fixed
 
