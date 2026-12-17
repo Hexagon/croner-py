@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+Some patterns that parsed before now raise `CronError` (out-of-range sloppy starts, year steps past 9999), as
+OCPS 1.0 requires, so release this as a minor version.
+
 ### Fixed
 
 - A job paused, or blocked by `protect`, over a scheduled run could run off-pattern when the next run
@@ -17,7 +20,9 @@
 - With `sloppy_ranges`, a step whose start is outside the field (`60/5`, `0 24/2 * * *`, `0 0 * * 8/2`, a
   year of `0/2`) gave a field that never matches, or skipped year 0, instead of an error, as OCPS 1.0 requires.
   It now raises `CronError`. `7/2` in day-of-week is `7-7/2`, Sunday only, as in croner-rust and croner-dotnet; it
-  never ran. A wildcard year step past the last year (`*/10000`) raises instead of matching no year. (#21)
+  never ran. (#21)
+- A year step past the last year (`*/10000`, `1-9999/10000`) is now an error, with or without `sloppy_ranges`.
+  `*/10000` matched no year and a stepped range only its first year. As in croner (JS) #515. (#21)
 
 ## 1.3.0
 

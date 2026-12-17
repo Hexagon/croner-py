@@ -614,8 +614,9 @@ def test_sloppy_step_from_sunday_as_7():
 
 
 def test_year_steps():
-    # OCPS 1.2 section 4.4: */2 is even years, and a step past the last year matches none
+    # OCPS 1.2 section 4.4: */2 is even years, and a step past the last year is an error
     assert runs("0 0 0 1 1 * */2", 2) == ["2026-01-01 00:00:00", "2028-01-01 00:00:00"]
     assert runs("0 0 0 1 1 * */9999", 1) == ["9999-01-01 00:00:00"]
-    with pytest.raises(CronError):
-        Cron("0 0 0 1 1 * */10000")
+    for pattern in ("*/10000", "1-9999/10000", "2000-2100/10000"):
+        with pytest.raises(CronError):
+            Cron(f"0 0 0 1 1 * {pattern}")
