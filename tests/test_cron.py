@@ -564,3 +564,134 @@ def test_schedule_inside_the_function_does_not_run_twice():
     time.sleep(4.2)
     job.stop()
     assert len(counter) == 3
+
+
+# ------------------------------------------------------------ timer loop with a fake clock
+
+
+class _FakeTimers:
+    """Replaces ``threading`` in croner._cron: timers are queued and fired by ``run``, threads run
+    at once, and the clock only moves when a timer fires."""
+
+    def __init__(self, monkeypatch, start):
+        from croner import _cron
+
+        self.now = start
+        self.queue = []
+        self.current = None
+        clock = self
+
+        class Timer:
+            def __init__(self, delay, fn, args=()):
+                self.delay, self.fn, self.args, self.cancelled, self.daemon = delay, fn, args, False, True
+
+            def start(self):
+                clock.queue.append(self)
+
+            def cancel(self):
+                self.cancelled = True
+
+        class Thread:
+            def __init__(self, target=None, args=(), daemon=None):
+                self.target, self.args = target, args
+
+            def start(self):
+                self.target(*self.args)
+
+        fake = type("threading", (), {})()
+        fake.Timer, fake.Thread, fake.RLock, fake.Lock = Timer, Thread, threading.RLock, threading.Lock
+        fake.current_thread = lambda: clock.current
+        monkeypatch.setattr(_cron, "threading", fake)
+        monkeypatch.setattr(_cron, "_now", lambda: clock.now)
+
+    def run(self, until, before=None, after=None, late=0.0):
+        """Fire timers until ``until`` seconds have passed. ``before`` and ``after`` are called with
+        the elapsed seconds around each timer, ``late`` delays the first timer."""
+        start = self.now
+        while self.queue:
+            timer = self.queue.pop(0)
+            if timer.cancelled:
+                continue
+            self.now += timedelta(seconds=timer.delay + late)
+            late = 0.0
+            elapsed = (self.now - start).total_seconds()
+            if elapsed > until:
+                break
+            if before:
+                before(elapsed)
+            self.current = timer
+            timer.fn(*timer.args)
+            if after:
+                after(elapsed)
+
+
+def _elapsed_runs(timers, start):
+    runs = []
+    return runs, lambda: runs.append((timers.now - start).total_seconds())
+
+
+@pytest.mark.parametrize(
+    ("pattern", "interval", "skipped", "expected"),
+    [("0 * * * * *", 0, 120, [60, 180]), ("0,45 * * * * *", 45, 105, [45, 165])],
+)
+def test_resuming_after_a_skipped_run_waits_for_the_next_match(monkeypatch, pattern, interval, skipped, expected):
+    # Waits are capped at 30 seconds. The capped wakeup after a run skipped while paused must not
+    # run the job for the skipped run (croner #513).
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    timers = _FakeTimers(monkeypatch, start)
+    runs, fn = _elapsed_runs(timers, start)
+    job = Cron(pattern, fn, timezone="UTC", interval=interval)
+    timers.run(
+        expected[1],
+        before=lambda t: t == skipped and job.pause(),
+        after=lambda t: t == skipped and job.resume(),
+    )
+    job.stop()
+    assert runs == expected
+
+
+def test_a_run_blocked_by_protect_is_not_made_up_off_pattern(monkeypatch):
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    timers = _FakeTimers(monkeypatch, start)
+    runs, fn = _elapsed_runs(timers, start)
+    job = Cron("0 * * * * *", fn, timezone="UTC", protect=True)
+    # A run that is still going at 120 seconds blocks the run then
+    timers.run(
+        180,
+        before=lambda t: t == 120 and setattr(job, "_running", job._running + 1),
+        after=lambda t: t == 120 and setattr(job, "_running", job._running - 1),
+    )
+    job.stop()
+    assert runs == [60, 180]
+
+
+@pytest.mark.parametrize("interval", [20, 30, 31, 45, 75])
+def test_interval_runs_interval_seconds_apart(monkeypatch, interval):
+    # The wait after a run is counted from that run, not again from each capped wakeup (croner #510)
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    timers = _FakeTimers(monkeypatch, start)
+    runs, fn = _elapsed_runs(timers, start)
+    job = Cron("* * * * * *", fn, timezone="UTC", interval=interval)
+    timers.run(1 + 3 * interval)
+    job.stop()
+    assert runs == [1 + i * interval for i in range(4)]
+
+
+def test_a_late_run_skips_the_next_start_at_match_across_capped_waits(monkeypatch):
+    # The first run is a second late, at 2, leaving 44 seconds until the start_at match at 46. The
+    # next one is at 91, so the timer waking up at 76 must not run the job.
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    timers = _FakeTimers(monkeypatch, start)
+    runs, fn = _elapsed_runs(timers, start)
+    job = Cron("* * * * * *", fn, timezone="UTC", interval=45, start_at=start + timedelta(seconds=1))
+    timers.run(140, late=1.0)
+    job.stop()
+    assert runs == [2, 91, 136]
+
+
+def test_previous_runs_leave_out_a_one_off_date_before_start_at():
+    job = Cron("2025-01-01T12:00:00Z", timezone="UTC", start_at="2025-01-02T00:00:00Z")
+    assert job.next_run("2024-12-01T00:00:00Z") is None
+    assert job.previous_runs(3, "2025-01-05T00:00:00Z") == []
+    later = Cron("2025-01-03T12:00:00Z", timezone="UTC", start_at="2025-01-02T00:00:00Z")
+    assert fmt(later.previous_runs(3, "2025-01-05T00:00:00Z")) == ["2025-01-03 12:00:00"]
