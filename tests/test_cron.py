@@ -492,6 +492,39 @@ def test_interval_with_past_start_at_continues_from_the_last_run_found(monkeypat
     assert len(calls) <= 2
 
 
+def test_next_runs_from_a_date_after_start_at_stay_on_the_start_at_grid():
+    # The job runs at 01:00, 03:00, 05:00 and so on Europe/Stockholm time, so searching from
+    # 02:00 gives 03:00, not 02:00 plus the interval
+    job = Cron("0 * * * *", interval=7200, start_at="2026-06-01T01:00:00", timezone="Europe/Stockholm")
+    utc = lambda runs: [r.astimezone(UTC).strftime("%Y-%m-%dT%H:%M") for r in runs]  # noqa: E731
+    assert utc(job.next_runs(3, "2026-06-01T00:00:00Z")) == ["2026-06-01T01:00", "2026-06-01T03:00", "2026-06-01T05:00"]
+    assert utc([job.next_run("2026-06-01T00:00:00Z")]) == ["2026-06-01T01:00"]
+    assert job.time_to_next("2026-06-01T00:00:00Z") == timedelta(hours=1)
+    assert utc([next(job.enumerate("2026-06-01T00:00:00Z"))]) == ["2026-06-01T01:00"]
+    # Searching from before start_at gives the same grid
+    assert utc(job.next_runs(3, "2026-05-31T20:00:00Z")) == ["2026-05-31T23:00", "2026-06-01T01:00", "2026-06-01T03:00"]
+
+
+def test_next_run_counts_the_interval_from_the_last_run(monkeypatch):
+    from croner import _cron
+
+    start = datetime(2026, 3, 7, 12, tzinfo=UTC)
+    now = [start]
+    monkeypatch.setattr(_cron, "_now", lambda: now[0])
+    job = Cron("* * * * * *", timezone="UTC", interval=5)
+    job.trigger()
+    # The run is at 12:00:05, five seconds after the last one, wherever in between we ask
+    for elapsed in (0, 2, 4):
+        now[0] = start + timedelta(seconds=elapsed)
+        assert job.next_run() == start + timedelta(seconds=5), elapsed
+        assert job.time_to_next() == timedelta(seconds=5 - elapsed), elapsed
+        assert job.next_runs(1) == [job.next_run()], elapsed
+    # Once that time has passed, as when the job is paused, the interval counts from now, as the
+    # scheduler does
+    now[0] = start + timedelta(seconds=12)
+    assert job.next_run() == start + timedelta(seconds=17)
+
+
 # ------------------------------------------------------------ scheduling state
 
 

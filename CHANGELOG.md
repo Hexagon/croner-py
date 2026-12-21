@@ -8,6 +8,19 @@
   field tables with slice assignment instead of a Python loop over the 10000-entry year table. The
   parsed tables are unchanged.
 
+### Fixed
+
+- With `interval` and `start_at`, `next_run()`, `next_runs()`, `time_to_next()` and `enumerate()` from
+  a given date counted the interval from that date, and could give times the job never runs at: with
+  runs at 01:00, 03:00 and 05:00, `next_run()` from 02:00 gave 04:00. They now count from the last run on
+  the `start_at` grid at or before the date, as the scheduler does, and give 03:00. Without `start_at`
+  nothing changes (as croner JS #534).
+- With `interval` and no `start_at`, `next_run()`, `time_to_next()` and `ms_to_next()` without a date
+  counted the interval from now instead of from the last run, so on a running job they gave a later time
+  than the job runs at: with `interval=5` and a run at 12:00:00, `next_run()` at 12:00:02 gave 12:00:07
+  while the job ran at 12:00:05. They now count from the last run, as the scheduler does. Once that run
+  has passed, as when paused, they count from now (as croner JS #542).
+
 ## 1.4.0
 
 Brings croner-py up to date with croner (JS) 11.2.0: fixes the scheduler for skipped runs and intervals

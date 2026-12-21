@@ -279,14 +279,14 @@ class Cron:
 
     def next_run(self, start: Optional[DateLike] = None) -> Optional[datetime]:
         """The next run after ``start`` (default: now), or ``None``."""
-        return self._output(self._next_target(start, _now()))
+        return self._output(self._next_target(start, _now(), start is not None))
 
     def next_runs(self, n: int, start: Optional[DateLike] = None) -> list[datetime]:
         """The next ``n`` runs after ``start`` (default: the current run, or now)."""
         if self._max_runs is not None and n > self._max_runs:
             n = self._max_runs
         reference = start if start is not None else self._current_run
-        return [self._zone.aware(d) for d in self._enumerate(n, reference, 1)]
+        return [self._zone.aware(d) for d in self._enumerate(n, reference, 1, start is not None)]
 
     def previous_runs(
         self, n: int, start: Optional[DateLike] = None, *, reference: Optional[DateLike] = None
@@ -312,7 +312,7 @@ class Cron:
     def time_to_next(self, start: Optional[DateLike] = None) -> Optional[timedelta]:
         """Time from ``start`` (default: now) to the next run, or ``None``."""
         now = _now()
-        nxt = self._next_target(start, now)
+        nxt = self._next_target(start, now, start is not None)
         if nxt is None:
             return None
         reference = self._to_instant(start) if start is not None else now
@@ -642,14 +642,16 @@ class Cron:
             return instant.replace(microsecond=0) + _ONE_SECOND
         return instant
 
-    def _enumerate(self, n: int, reference: Optional[DateLike], direction: int) -> list[datetime]:
+    def _enumerate(
+        self, n: int, reference: Optional[DateLike], direction: int, from_start: bool = False
+    ) -> list[datetime]:
         runs: list[datetime] = []
         now = _now()
         current: Optional[DateLike] = reference
         while n > 0:
             n -= 1
             run = (
-                self._next_target(current, now)
+                self._next_target(current, now, from_start)
                 if direction == 1
                 else self._previous_target(current, now)
             )
@@ -657,6 +659,8 @@ class Cron:
                 break
             runs.append(run)
             current = run
+            # Only the given start date is a start date, the runs after it are previous runs
+            from_start = False
         return runs
 
     def _once_run(self) -> Optional[datetime]:
@@ -669,14 +673,18 @@ class Cron:
         zone = self._zone
         return zone.to_instant(zone.wall(once) + self._day_shift)
 
-    def _next_target(self, reference: Optional[DateLike], now: datetime) -> Optional[datetime]:
-        """The next run after ``reference`` (default: ``now``)."""
+    def _next_target(
+        self, reference: Optional[DateLike], now: datetime, from_start: bool = False
+    ) -> Optional[datetime]:
+        """The next run after ``reference`` (default: ``now``). ``from_start`` says that
+        ``reference`` is a start date given by the caller, not a previous run."""
         try:
             return self._next(
                 None if reference is None else self._to_instant(reference),
                 now,
                 self.start_at,
                 self.stop_at,
+                from_start,
             )
         except OverflowError:
             return None
@@ -697,6 +705,7 @@ class Cron:
         now: datetime,
         start_at: Optional[datetime],
         stop_at: Optional[datetime],
+        from_start: bool = False,
     ) -> Optional[datetime]:
         is_enumerating = previous is not None
         has_previous = previous is not None or self._current_run is not None
@@ -707,6 +716,37 @@ class Cron:
         if previous is None and start_at is not None and self.interval:
             previous = self._calculate_previous_run(start_at, now)
             has_previous = previous is not None
+        elif (
+            from_start
+            and previous is not None
+            and start_at is not None
+            and self.interval
+            and self._once is None
+        ):
+            # A start date is not a run: with start_at, the runs sit on the grid counted from
+            # start_at, so count the interval from the last of them at or before the start date,
+            # as the scheduler does
+            if previous >= start_at:
+                last_run = self._calculate_previous_run(start_at, previous)
+                if last_run is not None:
+                    previous = last_run
+                    has_previous = True
+                else:
+                    # The first run is still ahead, so the interval does not delay it
+                    has_previous = False
+        elif (
+            previous is None
+            and self.interval
+            and self._current_run is not None
+            and self._once is None
+        ):
+            # Without a start date, the interval counts from the last run, as the scheduler does.
+            # If the run after it has passed, as when paused, the scheduler counts from now.
+            last_run = self._current_run
+            if last_run <= now:
+                from_last_run = self._find_occurrence(last_run, 1, True)
+                if from_last_run is not None and from_last_run > now:
+                    previous = last_run
 
         reference = previous if previous is not None else now
 
@@ -1211,6 +1251,7 @@ class CronIterator(Iterator[datetime]):
         runs = cron.runs_left()
         self._initial_max_runs: float = runs if runs is not None else float("inf")
         self._cursor: Optional[DateLike] = None
+        self._cursor_is_start: bool = False
         self._now: datetime = _now()
         self._done: bool = False
         self._remaining: float = self._initial_max_runs
@@ -1223,11 +1264,12 @@ class CronIterator(Iterator[datetime]):
         if self._done or self._remaining <= 0:
             self._done = True
             raise StopIteration
-        found = self._cron._next_target(self._cursor, self._now)
+        found = self._cron._next_target(self._cursor, self._now, self._cursor_is_start)
         if found is None:
             self._done = True
             raise StopIteration
         self._cursor = found
+        self._cursor_is_start = False
         self._remaining -= 1
         return self._cron._zone.aware(found)
 
@@ -1235,11 +1277,14 @@ class CronIterator(Iterator[datetime]):
         """The next run, without advancing, or ``None``."""
         if self._done or self._remaining <= 0:
             return None
-        return self._cron._output(self._cron._next_target(self._cursor, self._now))
+        return self._cron._output(
+            self._cron._next_target(self._cursor, self._now, self._cursor_is_start)
+        )
 
     def reset(self, start: Optional[DateLike] = None) -> None:
         """Restart from ``start`` (default: now)."""
         self._cursor = start
+        self._cursor_is_start = start is not None
         self._now = _now()
         self._done = False
         self._remaining = self._initial_max_runs
