@@ -282,11 +282,11 @@ class Cron:
         return self._output(self._next_target(start, _now(), start is not None))
 
     def next_runs(self, n: int, start: Optional[DateLike] = None) -> list[datetime]:
-        """The next ``n`` runs after ``start`` (default: the current run, or now)."""
+        """The next ``n`` runs after ``start`` (default: now, as ``next_run()``)."""
         if self._max_runs is not None and n > self._max_runs:
             n = self._max_runs
-        reference = start if start is not None else self._current_run
-        return [self._zone.aware(d) for d in self._enumerate(n, reference, 1, start is not None)]
+        # Without a date, start from now like next_run(), which counts the interval from the last run
+        return [self._zone.aware(d) for d in self._enumerate(n, start, 1, start is not None)]
 
     def previous_runs(
         self, n: int, start: Optional[DateLike] = None, *, reference: Optional[DateLike] = None
