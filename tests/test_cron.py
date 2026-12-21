@@ -525,6 +525,25 @@ def test_next_run_counts_the_interval_from_the_last_run(monkeypatch):
     assert job.next_run() == start + timedelta(seconds=17)
 
 
+def test_next_runs_without_a_date_starts_from_now(monkeypatch):
+    from croner import _cron
+
+    start = datetime(2026, 3, 7, 12, tzinfo=UTC)
+    now = [start]
+    monkeypatch.setattr(_cron, "_now", lambda: now[0])
+    for interval in (0, 120):
+        now[0] = start
+        job = Cron("0 * * * * *", timezone="UTC", interval=interval)
+        job.trigger()
+        # The last run was half an hour ago, as when the job has been paused
+        now[0] = start + timedelta(minutes=30, seconds=20)
+        runs = job.next_runs(3)
+        assert runs[0] == job.next_run(), interval
+        iterator = job.enumerate()
+        assert runs == [next(iterator) for _ in range(3)], interval
+        assert runs[0] > now[0], interval
+
+
 # ------------------------------------------------------------ scheduling state
 
 
