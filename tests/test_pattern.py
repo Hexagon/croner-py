@@ -312,6 +312,17 @@ def test_match():
         ("0 0 * 6-12/2 *", "At 00:00, in June, August, October, and December."),
         ("0 0 * */3 *", "At 00:00, in every 3 months."),
         ("0 0 * 1-12/3 *", "At 00:00, in every 3 months."),
+        # A step that does not divide its field is not a constant interval: */21 minutes runs at
+        # 0, 21 and 42, and the gap from :42 to the next :00 is 18 minutes (as croner JS #529)
+        ("*/21 * * * *", "At minute 0, 21, and 42 past every hour."),
+        ("*/59 * * * *", "At minute 0 and 59 past every hour."),
+        ("*/7 * * * * *", "At second 0, 7, 14, 21, 28, 35, 42, 49, and 56."),
+        ("0 */5 * * *", "At minute 0, of hour 0, 5, 10, 15, and 20."),
+        ("0 0 1 */5 *", "At 00:00, on day 1, in January, June, and November."),
+        ("0 0 1 */11 *", "At 00:00, on day 1, in January and December."),
+        ("*/30 * * * *", "At every 30 minutes."),
+        ("0 */6 * * *", "At minute 0, of every 6 hours."),
+        ("0 0 0 1 1 * */11", "At 00:00, on day 1, in January, in year every 11."),
         ("0 0 0 1 1 * */2", "At 00:00, on day 1, in January, in year every 2."),
         ("0 0 0 1 1 * 2-9999/2", "At 00:00, on day 1, in January, in year every 2."),
         # A stepped year range keeps its bounds

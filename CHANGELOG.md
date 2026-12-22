@@ -24,6 +24,18 @@
   long run with `protect` it listed times that had already passed: a job that runs every minute and
   last ran at 12:00 gave 12:01, 12:02 and 12:03 at 12:30, while `next_run()` gave 12:31. It now starts
   from now, like `next_run()` and `enumerate()` (as croner JS #543).
+- A one-off date in the same second as a fractional `start_at` could be returned repeatedly by
+  `next_runs()` and `enumerate()`: with `start_at` at 12:00:00.300, a job for 12:00:00.700 gave three
+  copies of that date. `next_run()` and `time_to_next()` now also return `None` for a date at or after
+  it (as croner JS #547).
+- A one-off date later in the same second as `stop_at` still ran, although `stop_at` is exclusive: with
+  `stop_at` at 12:00:00.300, a job for 12:00:00.700 was returned by `next_run()` and `previous_runs()`
+  and ran. A one-off date is now compared with `stop_at` as given, as it already is with `start_at`
+  (as croner JS #541).
+- `describe()` called a step that does not divide its field a constant interval: `*/21` minutes was
+  "At every 21 minutes." although the job runs at minutes 0, 21 and 42, so the gap from :42 to the next
+  :00 is 18 minutes. Such steps for seconds, minutes, hours and months now list the values, "At minute
+  0, 21, and 42 past every hour." Year steps are unchanged (as croner JS #529 and croner-rust).
 
 ## 1.4.0
 

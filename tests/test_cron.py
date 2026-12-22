@@ -238,6 +238,42 @@ def test_once_job_in_the_past():
     assert Cron(past, allow_past=True).next_run() == past
 
 
+def test_once_job_in_the_same_second_as_start_at_is_returned_only_once():
+    start_at = "2026-06-10T12:00:00.300Z"
+    for once in (start_at, "2026-06-10T12:00:00.700Z"):
+        job = Cron(once, paused=True, start_at=start_at)
+        at = datetime.fromisoformat(once.replace("Z", "+00:00"))
+        before = at - timedelta(milliseconds=1)
+        after = at + timedelta(milliseconds=1)
+
+        assert job.time_to_next(before) == timedelta(milliseconds=1)
+        assert job.next_run(at) is None
+        assert job.time_to_next(after) is None
+        assert job.next_runs(3, before) == [at]
+        assert job.previous_runs(3, after) == [at]
+
+        it = job.enumerate(before)
+        assert next(it) == at
+        assert it.peek() is None
+        assert next(it, None) is None
+
+
+def test_once_job_in_the_same_second_as_stop_at_runs_only_before_stop_at():
+    reference = datetime(2026, 6, 10, tzinfo=UTC)
+    after = datetime(2026, 6, 11, tzinfo=UTC)
+    stop_iso = "2026-06-10T12:00:00.300Z"
+    for options in ({"timezone": "UTC"}, {"utc_offset": 60}):
+        for stop_at in (stop_iso, datetime.fromisoformat(stop_iso.replace("Z", "+00:00"))):
+            before = Cron("2026-06-10T12:00:00.299Z", paused=True, stop_at=stop_at, **options)
+            assert before.next_run(reference) == datetime(2026, 6, 10, 12, 0, 0, 299000, tzinfo=UTC)
+            assert len(before.previous_runs(1, after)) == 1
+            for once in ("2026-06-10T12:00:00.300Z", "2026-06-10T12:00:00.700Z"):
+                stopped = Cron(once, paused=True, stop_at=stop_at, **options)
+                assert stopped.next_run(reference) is None
+                assert stopped.previous_runs(1, after) == []
+                assert stopped.next_runs(3, reference) == []
+
+
 # ------------------------------------------------------------------- iterator
 
 
