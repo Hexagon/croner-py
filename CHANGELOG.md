@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.4.1
+
+Brings croner-py up to date with croner (JS) 11.2.1-dev: fixes for `interval` with and without `start_at`,
+`next_runs()` after a pause, one-off dates in the same second as `start_at` or `stop_at`, and `describe()`
+for steps that do not divide their field. Parsing is about 4x faster.
+
 ### Changed
 
 - Parsing is about 4x faster (about 25x for year steps such as `*/2`): wildcards and `*/step` fill the
