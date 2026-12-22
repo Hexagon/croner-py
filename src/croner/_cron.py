@@ -220,6 +220,7 @@ class Cron:
 
         # startAt and stopAt are read in the job's time zone, and runs are on whole seconds
         self._start_at_rounding = timedelta(0)
+        self._stop_at_rounding = timedelta(0)
         self.start_at: Optional[datetime] = None
         self.stop_at: Optional[datetime] = None
         exact_start = self._to_instant(start_at) if start_at else None
@@ -231,6 +232,7 @@ class Cron:
             self._start_at_rounding = self.start_at - exact_start
         if exact_stop is not None:
             self.stop_at = self._to_whole_second(exact_stop)
+            self._stop_at_rounding = self.stop_at - exact_stop
 
         # ---- state
         self._lock = threading.RLock()
@@ -751,8 +753,10 @@ class Cron:
         reference = previous if previous is not None else now
 
         # Never search from before start_at. A run before start_at does not count, so the
-        # interval does not delay the first run.
-        if start_at is not None and reference < start_at:
+        # interval does not delay the first run. Only pattern searches need the rounded
+        # start_at: a one-off date can be earlier in that same second, so moving the
+        # reference back would return it again.
+        if start_at is not None and self._once is None and reference < start_at:
             reference = start_at - _ONE_SECOND
             has_previous = False
 
@@ -762,6 +766,7 @@ class Cron:
             past = reference - once
             if (
                 self._before_start_at(once, start_at)
+                or self._at_or_after_stop_at(once, stop_at)
                 or (
                     self._current_run is not None
                     and once <= self._current_run
@@ -790,6 +795,11 @@ class Cron:
         is compared with ``start_at`` as given, before rounding to whole seconds."""
         return start_at is not None and once < start_at - self._start_at_rounding
 
+    def _at_or_after_stop_at(self, once: datetime, stop_at: Optional[datetime]) -> bool:
+        """Whether a one-off run is at or after ``stop_at``, compared with ``stop_at`` as given,
+        before rounding to whole seconds."""
+        return stop_at is not None and once >= stop_at - self._stop_at_rounding
+
     def _previous(
         self,
         reference: Optional[datetime],
@@ -802,7 +812,13 @@ class Cron:
         # A one-off date before start_at never runs, see _next
         once = self._once_run()
         if once is not None:
-            return once if once < ref and not self._before_start_at(once, start_at) else None
+            if (
+                once < ref
+                and not self._before_start_at(once, start_at)
+                and not self._at_or_after_stop_at(once, stop_at)
+            ):
+                return once
+            return None
         found = self._find_occurrence(ref, -1)
         if found is None or (start_at is not None and found < start_at):
             return None

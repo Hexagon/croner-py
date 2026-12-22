@@ -44,9 +44,14 @@ def _is_all_set(p: CronPattern, kind: str) -> bool:
 
 
 def _stepped_from_start(p: CronPattern, kind: str, values: list[int]) -> bool:
-    """The field holds the values of ``*/N``, so it can be described as "every N"."""
+    """The field holds the values of ``*/N``, so it can be described as "every N".
+
+    Seconds, minutes, hours and months wrap around to their start, so a step is only "every N"
+    when it divides the field: ``*/21`` minutes runs at 0, 21 and 42, and the gap from 42 to the
+    next 0 is 18 minutes, so its values are listed. Years are described separately.
+    """
     step = p.steps[kind]
-    if step <= 1:
+    if step <= 1 or _FIELD_SIZE[kind] % step != 0:
         return False
     minimum = 1 if kind == "month" else 0
     return values == list(range(minimum, minimum + _FIELD_SIZE[kind], step))
