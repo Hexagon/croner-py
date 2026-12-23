@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+
+- With `interval`, a run started by `trigger()` did not delay a scheduled run that was less than 30
+  seconds away, so the two could be closer than the interval: with `interval=10` and a `trigger()`
+  7 seconds after a run, the next run came 3 seconds later, while `next_run()` said 10. The interval
+  now counts from the manual run right away, as it already did for a run further away (as croner JS
+  #551).
+
 ## 1.4.1
 
 Brings croner-py up to date with croner (JS) 11.2.1-dev: fixes for `interval` with and without `start_at`,

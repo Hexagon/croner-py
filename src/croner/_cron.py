@@ -487,6 +487,10 @@ class Cron:
         """Run the function now, in the calling thread."""
         now = _now()
         self._begin_run(now)
+        # The interval counts from this run too, so move a waiting run that would come too early
+        with self._lock:
+            if self.interval and self._timer is not None:
+                self._schedule()
         self._run(now)
 
     def __repr__(self) -> str:

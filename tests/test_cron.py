@@ -674,6 +674,7 @@ class _FakeTimers:
                 self.delay, self.fn, self.args, self.cancelled, self.daemon = delay, fn, args, False, True
 
             def start(self):
+                self.due = clock.now + timedelta(seconds=self.delay)
                 clock.queue.append(self)
 
             def cancel(self):
@@ -783,3 +784,31 @@ def test_previous_runs_leave_out_a_one_off_date_before_start_at():
     assert job.previous_runs(3, "2025-01-05T00:00:00Z") == []
     later = Cron("2025-01-03T12:00:00Z", timezone="UTC", start_at="2025-01-02T00:00:00Z")
     assert fmt(later.previous_runs(3, "2025-01-05T00:00:00Z")) == ["2025-01-03 12:00:00"]
+
+
+@pytest.mark.parametrize(("start_at_second", "expected"), [(None, [1, 8, 18, 28]), (1, [1, 8, 21, 31])])
+def test_the_interval_counts_from_a_manual_trigger(monkeypatch, start_at_second, expected):
+    # A run by trigger() moves a waiting run that would come less than interval after it, also when
+    # that run is less than the 30 second cap away (croner #551)
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    timers = _FakeTimers(monkeypatch, start)
+    runs, fn = _elapsed_runs(timers, start)
+    start_at = start + timedelta(seconds=start_at_second) if start_at_second else None
+    job = Cron("* * * * * *", fn, timezone="UTC", interval=10, start_at=start_at)
+
+    def fire_next():
+        timer = timers.queue.pop()
+        timers.now = timer.due
+        timers.current = timer
+        timer.fn(*timer.args)
+
+    fire_next()
+    timers.now = start + timedelta(seconds=8)
+    job.trigger()
+    following = job.next_run()
+    while len(runs) < 4 and timers.now < start + timedelta(seconds=60):
+        fire_next()
+    job.stop()
+    assert runs == expected
+    if start_at is None:
+        assert following == start + timedelta(seconds=expected[2])
