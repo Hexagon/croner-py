@@ -1,11 +1,12 @@
 import asyncio
 import threading
 import time
+import warnings
 from datetime import datetime, timedelta, timezone, tzinfo
 
 import pytest
 
-from croner import Cron, CronError, scheduled_jobs
+from croner import Cron, CronError, CronWarning, scheduled_jobs
 
 UTC = timezone.utc
 
@@ -295,6 +296,49 @@ def test_enumerate_ends():
     ]
 
 
+def test_previous_runs_count_from_start_at_with_interval():
+    # The runs are at 01:00, 03:00, 05:00 and 07:00, not two hours back from the reference
+    # (croner JS #550)
+    job = Cron("0 * * * *", timezone="UTC", interval=7200, start_at="2026-01-01T01:00:00Z")
+    assert fmt(job.next_runs(4, "2026-01-01T00:30:00Z")) == [
+        "2026-01-01 01:00:00", "2026-01-01 03:00:00", "2026-01-01 05:00:00", "2026-01-01 07:00:00"
+    ]
+    expected = ["2026-01-01 07:00:00", "2026-01-01 05:00:00", "2026-01-01 03:00:00"]
+    assert fmt(job.previous_runs(3, "2026-01-01T08:30:00Z")) == expected
+    assert fmt(job.previous_runs(3, "2026-01-01T07:30:00Z")) == expected
+    # A run earlier in the same second is included, a run at the reference is not
+    assert fmt(job.previous_runs(1, "2026-01-01T07:00:00.500Z")) == ["2026-01-01 07:00:00"]
+    assert fmt(job.previous_runs(1, "2026-01-01T07:00:00Z")) == ["2026-01-01 05:00:00"]
+    # Not before start_at, and fewer runs when there are fewer
+    assert fmt(job.previous_runs(5, "2026-01-01T04:00:00Z")) == ["2026-01-01 03:00:00", "2026-01-01 01:00:00"]
+    assert job.previous_runs(3, "2026-01-01T01:00:00Z") == []
+    assert job.previous_runs(0, "2026-01-01T08:30:00Z") == []
+    stopped = Cron("0 * * * *", timezone="UTC", interval=7200, start_at="2026-01-01T01:00:00Z",
+                   stop_at="2026-01-01T05:00:00Z")
+    assert fmt(stopped.previous_runs(3, "2026-01-01T08:30:00Z")) == ["2026-01-01 03:00:00", "2026-01-01 01:00:00"]
+
+
+@pytest.mark.parametrize(
+    "pattern, interval, tz",
+    [
+        ("*/5 * * * *", 420, "Europe/Stockholm"),
+        ("0 0 */2 * * *", 10801, "America/New_York"),
+        ("30 9-17 * * 1-5", 5400, "Australia/Lord_Howe"),
+        ("0 0 1,15 * *", 90000, "UTC"),
+    ],
+)
+def test_previous_runs_with_interval_are_the_runs_from_start_at(pattern, interval, tz):
+    # Over DST changes: the same runs as enumerating forward from start_at
+    options = {"interval": interval, "timezone": tz, "start_at": "2026-02-20T00:00:00Z"}
+    reference = "2026-04-20T00:00:00Z"
+    runs = Cron(pattern, **options).next_runs(100000, "2026-02-19T23:59:59Z")
+    runs = [r for r in runs if r < datetime(2026, 4, 20, tzinfo=UTC)]
+    job = Cron(pattern, **options)
+    assert job.next_run(reference) is not None  # leaves a later run in the cache
+    assert job.previous_runs(25, reference) == runs[::-1][:25]
+    assert Cron(pattern, **options).previous_runs(len(runs) + 5, reference) == runs[::-1]
+
+
 # -------------------------------------------------------------- named jobs
 
 
@@ -307,6 +351,20 @@ def test_named_jobs():
     assert job not in scheduled_jobs
     assert job.is_stopped()
     Cron("* * * * *", name="named-job-test").stop()
+
+
+def test_named_job_is_released_when_scheduling_fails():
+    # The caller never gets the job, so its name must be free for a new try (croner JS #549)
+    options = {"name": "release-on-error", "start_at": "1999-01-01T00:00:00Z", "stop_at": "2000-01-01T00:00:00Z"}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(CronWarning):
+            Cron("* * * * *", lambda: None, **options)
+        assert all(j.name != "release-on-error" for j in scheduled_jobs)
+        with pytest.raises(CronWarning):
+            Cron("* * * * *", **options)(lambda: None)
+        assert all(j.name != "release-on-error" for j in scheduled_jobs)
+    Cron("* * * * *", lambda: None, name="release-on-error", paused=True).stop()
 
 
 # ----------------------------------------------------------------- scheduling

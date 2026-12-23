@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fixed
+
+- With `start_at` and `interval`, `previous_runs()` counted the interval back from the given date and
+  returned times the job never ran at: with runs at 01:00, 03:00, 05:00 and 07:00, it gave 06:00, 04:00
+  and 02:00 from 08:30, and left out 07:00 from 07:30. It now returns the runs counted from `start_at`, as
+  `next_run()` and the scheduler do (as croner JS #550). Without `start_at` nothing changes.
+- A named job whose scheduling raised in the constructor or as a decorator, as when warnings are turned
+  into errors and the job never runs, kept its name in `scheduled_jobs`, so a new job with that name failed.
+  The job is now stopped before the error is raised (as croner JS #549).
+
 ## 1.4.2
 
 Fixes `trigger()` with `interval` (as croner JS 11.2.1-dev.3).
