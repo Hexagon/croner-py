@@ -8,6 +8,7 @@ import contextlib
 import inspect
 import threading
 import warnings
+from collections import deque
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, tzinfo
@@ -275,7 +276,13 @@ class Cron:
 
         if fn is not None:
             self.fn = fn
-            self._start(None)
+            try:
+                self._start(None)
+            except BaseException:
+                # The caller never receives the job, as when a warning is turned into an error,
+                # so release its name and any timer (as croner JS #549)
+                self.stop()
+                raise
 
     # ================================================================ public API
 
@@ -302,6 +309,13 @@ class Cron:
                 raise TypeError("previous_runs() takes start or reference, not both")
             _deprecated("previous_runs(reference=...)", "previous_runs(start=...)")
             start = reference
+        if self.start_at is not None and self.interval and self._once is None:
+            end = self._to_instant(start) if start is not None else _now()
+            try:
+                runs = self._previous_interval_runs(n, end, self.start_at)
+            except OverflowError:
+                runs = []
+            return [self._zone.aware(d) for d in runs]
         return [self._zone.aware(d) for d in self._enumerate(n, start, -1)]
 
     def enumerate(self, start: Optional[DateLike] = None) -> CronIterator:
@@ -475,7 +489,12 @@ class Cron:
             if len(args) != 1 or kwargs or not callable(args[0]):
                 raise TypeError("a job without a function must be called with one function to decorate")
             fn = args[0]
-            self._start(fn)
+            try:
+                self._start(fn)
+            except BaseException:
+                # As in __init__: the decorated name never receives the job
+                self.stop()
+                raise
             for attr in ("__module__", "__name__", "__qualname__", "__doc__"):
                 with contextlib.suppress(AttributeError, TypeError):
                     object.__setattr__(self, attr, getattr(fn, attr))
@@ -891,6 +910,39 @@ class Cron:
             previous = nxt
         self._last_interval_run = (start_at, previous)
         return previous
+
+    def _previous_interval_runs(
+        self, n: int, end: datetime, start_at: datetime
+    ) -> list[datetime]:
+        """The last ``n`` runs before ``end`` with ``start_at`` and ``interval``, most recent
+        first. Which times those are depends on the runs before them, so walk forward from
+        ``start_at``, as the scheduler does, rather than back from ``end`` (as croner JS #550).
+
+        The walk starts from the last run at or before ``end - n * interval``, found by
+        :meth:`_calculate_previous_run`, which skips whole days. If there are fewer than ``n``
+        runs from there to ``end``, it starts further back, down to the first run.
+        """
+        if n <= 0:
+            return []
+        if self.stop_at is not None and end > self.stop_at:
+            end = self.stop_at
+        first = self._find_occurrence(start_at - _ONE_SECOND, 1)
+        if first is None or first >= end:
+            return []
+        span = timedelta(seconds=self.interval) * n
+        while True:
+            run: Optional[datetime] = None
+            if end - first > span:
+                run = self._calculate_previous_run(start_at, end - span)
+            from_first = run is None or run == first
+            runs: deque[datetime] = deque(maxlen=n)
+            current: Optional[datetime] = first if run is None else run
+            while current is not None and current < end:
+                runs.append(current)
+                current = self._find_occurrence(current, 1, True)
+            if from_first or len(runs) == n:
+                return list(reversed(runs))
+            span *= 2
 
     def _ordinary_days(self, day: date) -> bool:
         """``day`` and the day after both match the date fields of the pattern, and the
