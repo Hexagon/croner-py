@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.4.3
+
+Fixes `previous_runs()` with `start_at` and `interval`, and a named job that failed to schedule (as croner JS 11.2.1-dev).
+
 ### Fixed
 
 - With `start_at` and `interval`, `previous_runs()` counted the interval back from the given date and
