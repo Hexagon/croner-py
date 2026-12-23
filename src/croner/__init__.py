@@ -12,7 +12,7 @@ from ._cron import Cron, CronIterator, CronValidation, scheduled_jobs
 from ._errors import CronError, CronWarning
 from ._pattern import CronPattern
 
-__version__ = "1.4.1"
+__version__ = "1.4.2"
 
 __all__ = [
     "Cron",

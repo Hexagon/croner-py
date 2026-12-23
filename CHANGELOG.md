@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.4.2
+
+Fixes `trigger()` with `interval` (as croner JS 11.2.1-dev.3).
+
 ### Fixed
 
 - With `interval`, a run started by `trigger()` did not delay a scheduled run that was less than 30
