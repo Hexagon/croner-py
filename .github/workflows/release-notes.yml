@@ -1,0 +1,41 @@
+name: Release notes
+
+# Fills in the notes of GitHub releases from CHANGELOG.md, see .github/release-notes.sh.
+#
+# - when a release is published without text: fills it in;
+# - run by hand (Actions → Release notes → Run workflow): does the same for every release.
+#
+# A release that has text is never changed, and a version without a section in CHANGELOG.md is skipped.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-notes
+
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # all tags, to find the previous release
+      - name: Fill in release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name) || '' }}
+        run: |
+          # "<tag> text" or "<tag> empty" for each release. Only a compare link counts as empty.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not)
+            | (.body // "" | gsub("\\*\\*Full Changelog\\*\\*: \\S+"; "") | test("\\S")) as $text
+            | .tag_name + (if $text then " text" else " empty" end)' > releases.txt
+          for tag in ${TAG:-$(git tag --list 'v*' --sort=v:refname)}; do
+            state=$(awk -v tag="$tag" '$1 == tag { print $2 }' releases.txt)
+            if [ "$state" != empty ]; then continue; fi
+            if ! bash .github/release-notes.sh "$tag" > notes.md; then continue; fi
+            gh release edit "$tag" --notes-file notes.md
+          done

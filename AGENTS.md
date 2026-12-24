@@ -63,6 +63,8 @@ python tools/compare_with_js.py 1 1000
 
 The version lives only in `src/croner/__init__.py` (`__version__`). Add an entry to `CHANGELOG.md` when
 bumping it. Publishing to PyPI happens from `.github/workflows/publish.yml` when a GitHub release is published.
+A release published without text gets this version's section of `CHANGELOG.md` as its notes, from
+`.github/workflows/release-notes.yml`.
 
 ## Key Points
 
